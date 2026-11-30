@@ -51,6 +51,7 @@ export interface Message {
   id: number;
   role: "user" | "assistant" | "system";
   content: string;
+  citations?: Citation[];
   created_at: string;
 }
 

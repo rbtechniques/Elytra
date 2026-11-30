@@ -115,6 +115,7 @@ class MessageResponse(BaseModel):
     id: int
     role: str
     content: str
+    citations: list[Citation] = []
     created_at: datetime
 
 

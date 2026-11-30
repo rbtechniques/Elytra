@@ -11,8 +11,9 @@ import {
   Paperclip,
   Plus,
   Copy,
+  AlertCircle,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { ConversationSummary, ChatRequest, Message } from "../types";
 import { useAuthStore } from "../stores/auth";
 import { cn, timeAgo } from "../lib/utils";
@@ -25,6 +26,7 @@ export function WorkspacePage() {
   const [input, setInput] = useState("");
   const [isComposing, setIsComposing] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -45,9 +47,26 @@ export function WorkspacePage() {
   const sendMutation = useMutation({
     mutationFn: (req: ChatRequest) => api.chat(req),
     onSuccess: (response) => {
-      // Invalidate and refetch
+      // Optimistically append the new messages so the UI updates instantly.
+      // The active messages query is keyed by the string conversationId from
+      // useParams, so mirror that type here.
+      if (conversationId) {
+        const key = ["messages", conversationId] as const;
+        queryClient.setQueryData<Message[]>(key, (prev) => [
+          ...(prev ?? []),
+          response.user_message,
+          response.assistant_message,
+        ]);
+        queryClient.invalidateQueries({ queryKey: key });
+      } else {
+        // New conversation: seed the cache under the key the post-navigate
+        // query will use, so it renders immediately without a spinner.
+        queryClient.setQueryData<Message[]>(
+          ["messages", String(response.conversation_id)],
+          [response.user_message, response.assistant_message],
+        );
+      }
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      queryClient.invalidateQueries({ queryKey: ["messages", response.conversation_id] });
       setInput("");
       if (!conversationId) {
         navigate(`/workspace/${response.conversation_id}`, { replace: true });
@@ -55,6 +74,13 @@ export function WorkspacePage() {
     },
     onError: (error: unknown) => {
       console.error("Failed to send message:", error);
+      if (error instanceof ApiError) {
+        setSendError(error.message);
+      } else if (error instanceof Error) {
+        setSendError(error.message || "Failed to send message");
+      } else {
+        setSendError("Failed to send message");
+      }
     },
   });
 
@@ -92,6 +118,7 @@ export function WorkspacePage() {
     e.preventDefault();
     if (!input.trim() || sendMutation.isPending) return;
 
+    setSendError(null);
     sendMutation.mutate({
       message: input,
       conversation_id: conversationId ? parseInt(conversationId) : undefined,
@@ -144,27 +171,18 @@ export function WorkspacePage() {
           <div className="flex-1 overflow-y-auto p-2">
             <ul className="space-y-1" role="list">
               {conversations?.map((conv) => (
-                <li key={conv.id}>
+                <li key={conv.id} className="relative group">
                   <button
                     onClick={() => navigate(`/workspace/${conv.id}`)}
                     className={cn(
-                      "w-full text-left px-3 py-2.5 rounded-xl transition-all",
+                      "w-full text-left px-3 py-2.5 pr-10 rounded-xl transition-all",
                       "hover:bg-surface-2",
                       conversationId === String(conv.id)
                         ? "bg-violet/20 text-violet-bright border border-violet/30"
                         : "text-ink-soft hover:text-ink",
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium truncate">{conv.title || "Untitled"}</span>
-                      <button
-                        onClick={(e) => handleDeleteConversation(conv.id, e)}
-                        className="p-1.5 rounded-lg hover:bg-surface-2 transition-colors opacity-0 group-hover:opacity-100 text-ink-faint"
-                        aria-label="Delete conversation"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
+                    <span className="font-medium truncate">{conv.title || "Untitled"}</span>
                     <div className="flex items-center justify-between mt-1">
                       <span className="text-xs text-ink-faint">
                         {conv.message_count} messages
@@ -173,6 +191,13 @@ export function WorkspacePage() {
                         {timeAgo(conv.created_at)}
                       </span>
                     </div>
+                  </button>
+                  <button
+                    onClick={(e) => handleDeleteConversation(conv.id, e)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg hover:bg-surface-2 transition-colors opacity-0 group-hover:opacity-100 text-ink-faint"
+                    aria-label="Delete conversation"
+                  >
+                    <X className="w-4 h-4" />
                   </button>
                 </li>
               ))}
@@ -248,11 +273,10 @@ export function WorkspacePage() {
             </div>
           ) : (
             <>
-              {messages?.map((msg, idx) => (
+              {messages?.map((msg) => (
                 <MessageBubble
                   key={msg.id}
                   message={msg}
-                  isLast={idx === messages.length - 1}
                   userId={user?.id}
                 />
               ))}
@@ -264,7 +288,6 @@ export function WorkspacePage() {
                     content: "",
                     created_at: new Date().toISOString(),
                   } as Message}
-                  isLast={true}
                   isStreaming
                 />
               )}
@@ -272,6 +295,22 @@ export function WorkspacePage() {
             </>
           )}
         </div>
+
+        {/* Error banner */}
+        {sendError && (
+          <div className="mx-4 mt-4 p-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-200 text-sm flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <span className="flex-1">{sendError}</span>
+            <button
+              type="button"
+              onClick={() => setSendError(null)}
+              className="p-1 rounded-lg hover:bg-red-500/20 transition-colors"
+              aria-label="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Input area */}
         <form onSubmit={handleSubmit} className="p-4 border-t border-line glass">
@@ -395,38 +434,18 @@ export function WorkspacePage() {
 
 function MessageBubble({
   message,
-  isLast,
   userId,
   isStreaming,
 }: {
   message: Message;
-  isLast: boolean;
   userId?: number;
   isStreaming?: boolean;
 }) {
   const isUser = message.role === "user";
-  const isAssistant = message.role === "assistant";
 
-  // For demo, we'll add citations to the last assistant message
-  // In real implementation, this would come from the chat response
-  const citations = isAssistant && isLast && !isStreaming
-    ? [
-        {
-          document_id: 1,
-          document_title: "Project Alpha - Technical Specs.pdf",
-          chunk_id: 3,
-          snippet: "The system uses a deterministic hash-based embedding approach for zero-cost development...",
-          page: 2,
-        },
-        {
-          document_id: 2,
-          document_title: "RAG Architecture Overview.md",
-          chunk_id: 1,
-          snippet: "Retrieval-Augmented Generation combines information retrieval with text generation...",
-          page: null,
-        },
-      ]
-    : [];
+  // Citations come from the message itself (the backend attaches them to
+  // assistant messages and persists them in citations_json).
+  const citations = message.citations ?? [];
 
   return (
     <div className={cn("flex gap-3", isUser ? "flex-row-reverse" : "")}>
