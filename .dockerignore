@@ -1,0 +1,51 @@
+# --- Secrets & local config ---
+.env
+.env.*
+backend/.env
+backend/.env.*
+
+# --- Build artifacts & caches ---
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.pytest_cache/
+**/.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# --- Frontend ---
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# --- Data directories (volumes in prod) ---
+devdata/
+backend/devdata/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite-journal
+
+# --- IDE / OS ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- Git ---
+.git/
+.gitignore
+
+# --- Logs ---
+*.log
+logs/
+
+# --- CI / test ---
+.coverage
+htmlcov/
+.tox/
+.mypy_cache/

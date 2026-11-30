@@ -40,6 +40,16 @@ class Settings(BaseSettings):
     # --- File uploads (V1 limits for cost-control) ---
     max_upload_mb: int = 20
     allowed_upload_exts: list[str] = [".pdf", ".txt", ".md", ".docx"]
+    # Where uploaded files live on disk. Absolute in containers, relative in dev.
+    uploads_dir: str = "devdata/uploads"
+
+    # --- Frontend (built SPA served by the API in production) ---
+    frontend_dist_dir: str = "static/dist"
+
+    # --- CORS ---
+    # Comma-separated allowed origins. Dev defaults work out of the box; in a
+    # production same-origin deploy the list is effectively unused.
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,tauri://localhost"
 
     # --- AI provider (provider-independent; defaults to none) ---
     ai_provider: str = "none"  # "none" | "openai" | "anthropic" | ...

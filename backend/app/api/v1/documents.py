@@ -25,12 +25,14 @@ from app.services import process_document_chunks
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
-# Root where uploaded files live. Created on startup.
-STORAGE_ROOT = Path("./devdata/uploads")
+# Root where uploaded files live. Driven by settings so containers can use an
+# absolute path / mounted volume; relative to CWD in dev. Created on startup.
+def _storage_root() -> Path:
+    return Path(get_settings().uploads_dir)
 
 
 def _ensure_storage():
-    STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
+    _storage_root().mkdir(parents=True, exist_ok=True)
 
 
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
@@ -69,7 +71,7 @@ async def upload_document(
 
     # Sanitize and generate a unique storage path.
     safe_name = f"{uuid.uuid4().hex}_{Path(file.filename).name}"
-    storage_path = STORAGE_ROOT / str(user.id) / safe_name
+    storage_path = _storage_root() / str(user.id) / safe_name
     storage_path.parent.mkdir(parents=True, exist_ok=True)
 
     with open(storage_path, "wb") as out:
@@ -91,7 +93,7 @@ async def upload_document(
         filename=file.filename,
         mime_type=mime,
         size_bytes=size,
-        storage_path=str(storage_path.relative_to(STORAGE_ROOT)),
+        storage_path=str(storage_path.relative_to(_storage_root())),
         status="processing",
         chunk_count=0,
     )
@@ -101,7 +103,7 @@ async def upload_document(
 
     # Process document in background (chunking + embeddings).
     try:
-        await process_document_chunks(db, doc.id, str(STORAGE_ROOT / doc.storage_path))
+        await process_document_chunks(db, doc.id, str(_storage_root() / doc.storage_path))
     except Exception as _exc:  # noqa: BLE001
         import traceback
         traceback.print_exc()
@@ -180,7 +182,7 @@ def delete_document(
 
     # Delete the file from storage.
     try:
-        file_path = STORAGE_ROOT / doc.storage_path
+        file_path = _storage_root() / doc.storage_path
         if file_path.exists():
             file_path.unlink()
     except Exception:

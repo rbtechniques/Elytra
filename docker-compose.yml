@@ -1,0 +1,34 @@
+services:
+  elytra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: elytra:local
+    container_name: elytra
+    ports:
+      - "8765:8765"
+    environment:
+      # --- Secrets (put real values in .env next to this file, or CI secrets) ---
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-use-a-long-random-string}
+      APP_ENV: production
+      # Point SQLite at the mounted volume so the DB survives container rebuilds
+      DATABASE_URL: sqlite:////app/data/db/elytra.db
+      UPLOADS_DIR: /app/data/uploads
+      # --- AI provider (defaults to "none": keyword search only, no key needed) ---
+      AI_PROVIDER: ${AI_PROVIDER:-none}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_CHAT_MODEL: ${AI_CHAT_MODEL:-gpt-4o-mini}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-text-embedding-3-small}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+    volumes:
+      - elytra-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8765/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  elytra-data:
