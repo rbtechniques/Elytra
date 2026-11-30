@@ -60,7 +60,12 @@ def _parse_citations(citations_json: str | None) -> list[Citation]:
 
 
 def _build_context(system_prompt: str, hits: list) -> str:
-    """Format retrieved chunks into a numbered context block."""
+    """Format retrieved chunks into a numbered context block.
+
+    Uses the full chunk text (h.context) rather than the 300-char display
+    snippet, so answers that live past the snippet window are still visible
+    to the model.
+    """
     if not hits:
         return system_prompt + "\n\nNo relevant documents found."
 
@@ -69,7 +74,7 @@ def _build_context(system_prompt: str, hits: list) -> str:
         parts.append(f"\n[{i}] Document: {h.document_title}")
         if h.page:
             parts.append(f"    Page: {h.page}")
-        parts.append(f"    Excerpt: {h.snippet}")
+        parts.append(f"    Excerpt: {h.context}")
     parts.append("\n--- END CONTEXT ---")
     return "".join(parts)
 

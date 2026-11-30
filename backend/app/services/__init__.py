@@ -270,6 +270,9 @@ async def search_chunks(
                     document_title=doc.title,
                     chunk_id=chunk.id,
                     snippet=chunk.content[:300],
+                    # Chunks are ~1000 chars (chunk_text), so this is a
+                    # bounded, prompt-safe context window for the LLM.
+                    context=chunk.content,
                     page=chunk.page,
                     score=score,
                 )

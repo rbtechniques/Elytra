@@ -83,6 +83,9 @@ class SearchHit(BaseModel):
     document_title: str
     chunk_id: int
     snippet: str
+    # Full chunk text, fed to the LLM context so answers that sit past the
+    # 300-char snippet window are still visible.
+    context: str
     page: int | None = None
     score: float
 
