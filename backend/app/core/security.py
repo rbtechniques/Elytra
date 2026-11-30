@@ -3,7 +3,6 @@
 Pure standard-library + PyJWT: no native wheels, no key-derivation libs.
 """
 
-import base64
 import hashlib
 import hmac
 import secrets
@@ -24,9 +23,9 @@ def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, int,
     return salt, settings.pbkdf2_iterations, digest.hex()
 
 
-def verify_password(password: str, salt_b64: str, iterations: int, digest_hex: str) -> bool:
+def verify_password(password: str, salt_hex: str, iterations: int, digest_hex: str) -> bool:
     """Check a password against stored components."""
-    salt = base64.b64decode(salt_b64)
+    salt = bytes.fromhex(salt_hex)
     _, _, candidate = hash_password(password, salt)
     return hmac.compare_digest(candidate, digest_hex)
 

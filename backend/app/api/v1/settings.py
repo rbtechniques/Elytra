@@ -76,7 +76,7 @@ async def test_ai_provider(
 
         # Test with a simple completion
         test_messages = [{"role": "user", "content": "Hello, respond with 'OK' if you can hear me."}]
-        await provider.chat_completion(test_messages, max_tokens=10, temperature=0.0)
+        await provider.chat(test_messages, model=config.model or "gpt-4o-mini", max_tokens=10, temperature=0.0)
 
         return {"success": True, "message": f"Successfully connected to {config.provider}"}
     except Exception as e:
@@ -123,10 +123,13 @@ def change_password(
     user: User = Depends(get_current_user),
 ):
     """Change user password."""
-    if not verify_password(data.current_password, user.hashed_password):
+    if not verify_password(data.current_password, user.password_salt, user.password_iterations, user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is incorrect")
 
-    user.hashed_password = hash_password(data.new_password)
+    salt, iterations, digest = hash_password(data.new_password)
+    user.password_salt = salt.hex()
+    user.password_iterations = iterations
+    user.password_hash = digest
     db.commit()
     return {"message": "Password changed successfully"}
 

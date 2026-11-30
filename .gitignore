@@ -19,10 +19,12 @@ frontend/src-tauri/target/
 !.env.example
 
 # Local data (dev storage)
-.devdata/
+devdata/
+backend/devdata/
 *.sqlite
 *.sqlite3
 uploads/
+backend/uploads/
 
 # IDE / OS
 .vscode/
