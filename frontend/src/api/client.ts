@@ -59,8 +59,22 @@ async function request<T>(
   const data = text ? JSON.parse(text) : null;
 
   if (!res.ok) {
-    const detail =
+    let detail: unknown =
       data?.detail ?? (typeof data === "string" ? data : res.statusText);
+    // FastAPI validation errors arrive as an array of {loc, msg} objects —
+    // flatten them into readable text instead of "[object Object]".
+    if (Array.isArray(detail)) {
+      detail = detail
+        .map((item) => {
+          const err = item as { msg?: string; loc?: Array<string | number> };
+          return err?.msg
+            ? `${(err.loc ?? []).join(".")}: ${err.msg}`
+            : String(item);
+        })
+        .join("; ");
+    } else if (typeof detail === "object" && detail !== null) {
+      detail = JSON.stringify(detail);
+    }
     throw new ApiError(res.status, String(detail));
   }
 

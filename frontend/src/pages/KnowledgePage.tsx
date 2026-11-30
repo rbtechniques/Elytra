@@ -24,6 +24,7 @@ export function KnowledgePage() {
   const [selectedProject, setSelectedProject] = useState<number | "all" | null>(null);
   const [showUpload, setShowUpload] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState<File[]>([]);
+  const [uploadMsg, setUploadMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Fetch documents
   const { data: documents, isLoading } = useQuery({
@@ -44,9 +45,14 @@ export function KnowledgePage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["documents"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      setUploadMsg({ ok: true, text: "Upload complete — document added to your vault." });
     },
     onError: (error) => {
       console.error("Upload failed:", error);
+      setUploadMsg({
+        ok: false,
+        text: error instanceof Error ? error.message : "Upload failed. Please try again.",
+      });
     },
   });
 
@@ -58,6 +64,11 @@ export function KnowledgePage() {
       queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
     },
   });
+
+  // Match the backend's allowed extensions (.pdf, .txt, .md, .docx) — the
+  // MIME list dropped .md files, which browsers often report as text/markdown.
+  const isAllowedFile = (file: File) =>
+    [".pdf", ".txt", ".md", ".docx"].some((ext) => file.name.toLowerCase().endsWith(ext));
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
@@ -72,9 +83,7 @@ export function KnowledgePage() {
     e.stopPropagation();
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const files = Array.from(e.dataTransfer.files).filter((file) =>
-        ["application/pdf", "text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"].includes(file.type)
-      );
+      const files = Array.from(e.dataTransfer.files).filter(isAllowedFile);
       if (files.length > 0) {
         setUploadingFiles(files);
         setShowUpload(true);
@@ -82,12 +91,30 @@ export function KnowledgePage() {
     }
   };
 
+  const handleAddFiles = (files: File[]) => {
+    const allowed = files.filter(isAllowedFile);
+    if (allowed.length > 0) {
+      setUploadingFiles((prev) => [...prev, ...allowed]);
+    }
+    setUploadMsg(null);
+  };
+
   const handleUpload = async () => {
+    const failed: string[] = [];
     for (const file of uploadingFiles) {
-      await uploadMutation.mutateAsync(file);
+      try {
+        await uploadMutation.mutateAsync(file);
+      } catch (error) {
+        failed.push(`${file.name}: ${error instanceof Error ? error.message : "upload failed"}`);
+      }
     }
     setUploadingFiles([]);
     setShowUpload(false);
+    if (failed.length > 0) {
+      setUploadMsg({ ok: false, text: `Upload failed — ${failed.join("; ")}` });
+    } else if (uploadingFiles.length > 0) {
+      setUploadMsg({ ok: true, text: `Uploaded ${uploadingFiles.length} ${uploadingFiles.length > 1 ? "documents" : "document"}.` });
+    }
   };
 
   const handleDelete = (id: number) => {
@@ -184,10 +211,32 @@ export function KnowledgePage() {
         )}
       </div>
 
+      {/* Status message (upload success/failure) */}
+      {uploadMsg && (
+        <div
+          className={cn(
+            "rounded-xl px-4 py-3 text-sm mb-4 border",
+            uploadMsg.ok
+              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+              : "bg-red-500/10 border-red-500/30 text-red-300",
+          )}
+        >
+          {uploadMsg.text}
+          <button
+            onClick={() => setUploadMsg(null)}
+            className="ml-3 underline underline-offset-2 opacity-70 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Upload modal */}
       {showUpload && (
         <UploadModal
           files={uploadingFiles}
+          onAddFiles={handleAddFiles}
+          onRemoveFile={(idx) => setUploadingFiles((prev) => prev.filter((_, i) => i !== idx))}
           onClose={() => {
             setShowUpload(false);
             setUploadingFiles([]);
@@ -318,17 +367,23 @@ function EmptyState({ onUpload, hasProject }: { onUpload: () => void; hasProject
 
 function UploadModal({
   files,
+  onAddFiles,
+  onRemoveFile,
   onClose,
   onUpload,
   isUploading,
   selectedProject,
 }: {
   files: File[];
+  onAddFiles: (files: File[]) => void;
+  onRemoveFile: (index: number) => void;
   onClose: () => void;
   onUpload: () => Promise<void>;
   isUploading: boolean;
   selectedProject: number | "all" | null;
 }) {
+  const [inputKey, setInputKey] = useState(0);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
       <div className="glass-2 rounded-2xl p-6 w-full max-w-md border border-line">
@@ -339,17 +394,48 @@ function UploadModal({
           </button>
         </div>
 
-        <div className="space-y-3 mb-4 max-h-60 overflow-y-auto">
-          {files.map((file, idx) => (
-            <div key={idx} className="flex items-center gap-3 p-3 glass rounded-xl border border-line">
-              <FileText className="w-6 h-6 text-violet" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-ink truncate">{file.name}</p>
-                <p className="text-xs text-ink-faint">{formatBytes(file.size)}</p>
+        {/* File picker — the modal's primary entry point (drag-drop also works on the page) */}
+        <label className="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-line p-5 mb-4 cursor-pointer hover:bg-surface-2/50 transition-colors">
+          <Upload className="w-6 h-6 text-violet" />
+          <span className="text-sm font-medium text-ink">Browse files</span>
+          <span className="text-xs text-ink-faint">PDF, TXT, Markdown, or DOCX — up to 20 MB each</span>
+          <input
+            key={inputKey}
+            type="file"
+            multiple
+            accept=".pdf,.txt,.md,.docx,application/pdf,text/plain"
+            className="hidden"
+            onChange={(e) => {
+              const picked = e.target.files ? Array.from(e.target.files) : [];
+              if (picked.length > 0) {
+                onAddFiles(picked);
+                setInputKey((k) => k + 1); // allow re-picking the same file
+              }
+            }}
+          />
+        </label>
+
+        {files.length > 0 && (
+          <div className="space-y-3 mb-4 max-h-60 overflow-y-auto">
+            {files.map((file, idx) => (
+              <div key={`${file.name}-${idx}`} className="flex items-center gap-3 p-3 glass rounded-xl border border-line">
+                <FileText className="w-6 h-6 text-violet shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-ink truncate">{file.name}</p>
+                  <p className="text-xs text-ink-faint">{formatBytes(file.size)}</p>
+                </div>
+                <button
+                  onClick={() => onRemoveFile(idx)}
+                  disabled={isUploading}
+                  className="p-1.5 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint disabled:opacity-50"
+                  aria-label={`Remove ${file.name}`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
         {selectedProject && selectedProject !== "all" && (
           <p className="text-xs text-ink-faint mb-4">
