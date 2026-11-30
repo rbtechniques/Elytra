@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
@@ -11,10 +11,20 @@ import {
   Heart,
   GitBranch,
   FileText,
+  Search,
 } from "lucide-react";
 import { api } from "../api/client";
 import type { MemoryResponse, MemoryCreate, MemoryUpdate } from "../types";
 import { cn, timeAgo } from "../lib/utils";
+
+function useDebounce(value: string, ms: number) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return debounced;
+}
 
 const CATEGORY_ICONS = {
   fact: Brain,
@@ -42,10 +52,12 @@ export function MemoryPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [editingMemory, setEditingMemory] = useState<MemoryResponse | null>(null);
   const [formData, setFormData] = useState<MemoryCreate>({ content: "", category: "fact", project_id: undefined });
+  const [searchQuery, setSearchQuery] = useState("");
+  const debouncedQuery = useDebounce(searchQuery, 300);
 
   const { data: memories, isLoading } = useQuery({
-    queryKey: ["memories"],
-    queryFn: () => api.listMemories(),
+    queryKey: ["memories", debouncedQuery],
+    queryFn: () => api.listMemories(undefined, undefined, debouncedQuery || undefined),
   });
 
   // Create memory mutation
@@ -126,16 +138,33 @@ export function MemoryPage() {
           <h1 className="text-2xl font-bold text-ink">AI Memory</h1>
           <p className="text-ink-soft mt-1">Store facts, preferences, and context for grounded responses</p>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium",
-            "bg-violet text-white hover:bg-violet-bright transition-colors",
-          )}
-        >
-          <Plus className="w-5 h-5" />
-          <span>Add Memory</span>
-        </button>
+        <div className="flex items-center gap-3 w-full sm:w-auto">
+          <div className="relative flex-1 max-w-sm">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-ink-faint" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search memories…"
+              className={cn(
+                "w-full pl-10 pr-4 py-2.5 rounded-xl glass border border-line",
+                "focus:outline-none focus:ring-2 focus:ring-violet/50 focus:border-transparent",
+                "text-ink placeholder-ink-faint",
+              )}
+            />
+          </div>
+          <button
+            onClick={() => setShowCreate(true)}
+            className={cn(
+              "flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium",
+              "bg-violet text-white hover:bg-violet-bright transition-colors",
+              "shrink-0",
+            )}
+          >
+            <Plus className="w-5 h-5" />
+            <span>Add Memory</span>
+          </button>
+        </div>
       </div>
 
       {/* Memories list */}

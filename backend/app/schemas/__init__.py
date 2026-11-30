@@ -59,8 +59,32 @@ class ProjectResponse(BaseModel):
     color: str
     is_archived: bool = False
     created_at: datetime
+    updated_at: datetime
     document_count: int = 0
     conversation_count: int = 0
+
+
+class ProjectDuplicateRequest(BaseModel):
+    # Optional name for the copy; defaults to "<original> (copy)".
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class BulkDeleteRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
+class DashboardTrends(BaseModel):
+    """Creation counts over a rolling window, for real dashboard trend labels."""
+
+    window_days: int = 7
+    new_projects: int = 0
+    new_documents: int = 0
+    new_conversations: int = 0
+    new_memories: int = 0
+    total_projects: int = 0
+    total_documents: int = 0
+    total_conversations: int = 0
+    total_memories: int = 0
 
 
 # --- Documents ---
@@ -76,6 +100,15 @@ class DocumentResponse(BaseModel):
     chunk_count: int
     project_id: int | None = None
     created_at: datetime
+    updated_at: datetime
+
+
+class DocumentPreview(BaseModel):
+    """The first few chunks of a document, for an in-app quick look."""
+
+    document_id: int
+    chunks: list[str]
+    total_chunks: int
 
 
 class SearchHit(BaseModel):
@@ -110,6 +143,8 @@ class ChatRequest(BaseModel):
     project_id: int | None = None
     # Optional explicit document scope for this question.
     document_ids: list[int] | None = None
+    # How many chunks to retrieve into the prompt context (relevance vs. cost).
+    top_k: int = Field(default=5, ge=1, le=20)
 
 
 class MessageResponse(BaseModel):
@@ -136,8 +171,23 @@ class ConversationSummary(BaseModel):
     id: int
     title: str
     project_id: int | None = None
+    is_pinned: bool = False
     created_at: datetime
+    updated_at: datetime
     message_count: int = 0
+
+
+class ConversationUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    is_pinned: bool | None = None
+
+
+class ConversationExport(BaseModel):
+    """A conversation rendered as Markdown, ready to download or copy."""
+
+    conversation_id: int
+    title: str
+    markdown: str
 
 
 class ConversationCreate(BaseModel):
@@ -167,6 +217,7 @@ class MemoryResponse(BaseModel):
     category: str
     project_id: int | None = None
     created_at: datetime
+    updated_at: datetime
 
 
 # --- Dashboard ---
@@ -182,6 +233,64 @@ class UsageBreakdown(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     record_count: int = 0
+
+
+class UsageDailyPoint(BaseModel):
+    """Tokens consumed on a single day, for time-series charts."""
+
+    date: str  # YYYY-MM-DD (UTC)
+    prompt_tokens: int
+    completion_tokens: int
+    record_count: int = 0
+
+
+class UsageTimeSeries(BaseModel):
+    period_days: int
+    points: list[UsageDailyPoint]
+
+
+# --- Activity ---
+class ActivityEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    action: str
+    detail: str | None = None
+    created_at: datetime
+
+
+# --- API Tokens ---
+class ApiTokenCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class ApiTokenResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    prefix: str
+    created_at: datetime
+    last_used_at: datetime | None = None
+
+
+class ApiTokenCreated(ApiTokenResponse):
+    """Returned once on creation: carries the raw token. Never stored."""
+
+    token: str
+
+
+# --- Data export ---
+class DataExportResponse(BaseModel):
+    """Full JSON export of a user's data, for backup or migration."""
+
+    exported_at: datetime
+    user: UserResponse
+    projects: list[ProjectResponse]
+    documents: list[DocumentResponse]
+    memories: list[MemoryResponse]
+    conversations: list[ConversationSummary]
+    messages: list[MessageResponse]
 
 
 class UsageSummary(BaseModel):

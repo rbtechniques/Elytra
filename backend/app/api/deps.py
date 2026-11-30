@@ -1,16 +1,20 @@
-"""Shared FastAPI dependencies: the current user, and ownership helpers.
+"""Shared FastAPI dependencies: the current user, ownership helpers, and
+activity logging.
 
 Every private resource in ELYTRA passes through these helpers, so an
 authorization check is never something a route can forget to write.
 """
 
+from datetime import datetime, timezone
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import decode_access_token
-from app.models import Conversation, Document, Memory, Project, User
+from app.models import ActivityLog, ApiToken, Conversation, Document, Memory, Project, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -20,6 +24,51 @@ CREDENTIALS_EXCEPTION = HTTPException(
     headers={"WWW-Authenticate": "Bearer"},
 )
 
+# How stale a token's last_used_at can get before we bother writing it again.
+_TOKEN_TOUCH_INTERVAL = 300  # seconds
+
+
+def log_activity(db: Session, user: User, action: str, detail: str | None = None) -> None:
+    """Append a row to the user's activity feed. Fire-and-forget: rides the
+    caller's commit, and a failed log never blocks the action itself."""
+    try:
+        db.add(ActivityLog(user_id=user.id, action=action, detail=detail))
+    except Exception:
+        pass
+
+
+def _auth_with_api_token(db: Session, credentials: str) -> User | None:
+    """Resolve a raw API token to its owner, or None.
+
+    Tokens are stored as SHA-256 hashes; the raw value is only ever shown
+    once, at creation. A hit also records last_used_at (throttled so
+    every request isn't a write).
+    """
+    import hashlib
+
+    digest = hashlib.sha256(credentials.encode("utf-8")).hexdigest()
+    token = db.scalar(
+        select(ApiToken).where(ApiToken.token_hash == digest)
+    )
+    if token is None:
+        return None
+
+    now = datetime.now(timezone.utc)
+    last = token.last_used_at
+    if last is not None:
+        last_naive = last if last.tzinfo is None else last.replace(tzinfo=None)
+        if abs((now.replace(tzinfo=None) - last_naive).total_seconds()) < _TOKEN_TOUCH_INTERVAL:
+            pass  # recent enough; skip the write
+        else:
+            token.last_used_at = now
+    else:
+        token.last_used_at = now
+
+    user = db.get(User, token.user_id)
+    if user is None or not user.is_active:
+        return None
+    return user
+
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
@@ -28,11 +77,17 @@ def get_current_user(
     if credentials is None or not credentials.credentials:
         raise CREDENTIALS_EXCEPTION
 
+    # JWT first (the interactive path); fall back to a long-lived API token
+    # so programmatic clients can use the same Bearer header everywhere.
+    token_value = credentials.credentials
     try:
-        payload = decode_access_token(credentials.credentials)
+        payload = decode_access_token(token_value)
         user_id = int(payload["sub"])
     except Exception:
-        raise CREDENTIALS_EXCEPTION
+        user = _auth_with_api_token(db, token_value)
+        if user is None:
+            raise CREDENTIALS_EXCEPTION
+        return user
 
     user = db.get(User, user_id)
     if user is None or not user.is_active:

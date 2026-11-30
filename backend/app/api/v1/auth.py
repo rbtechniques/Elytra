@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, log_activity
 from app.core.db import get_db
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models import User
@@ -33,6 +33,7 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
         password_hash=digest,
     )
     db.add(user)
+    log_activity(db, user, "user.registered", user.username)
     db.commit()
     db.refresh(user)
 
@@ -61,6 +62,8 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
     ):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
+    log_activity(db, user, "user.logged_in")
+    db.commit()
     token = create_access_token(str(user.id), user.username)
     return TokenResponse(
         access_token=token,

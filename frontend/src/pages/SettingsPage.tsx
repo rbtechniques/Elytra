@@ -14,11 +14,16 @@ import {
   Monitor,
   Download,
   BarChart3,
+  Key,
+  Copy,
+  Check,
+  Shield,
+  RotateCcw,
 } from "lucide-react";
 import { api } from "../api/client";
 import { useAuthStore } from "../stores/auth";
-import { cn } from "../lib/utils";
-import type { UsageSummary } from "../types";
+import { cn, timeAgo } from "../lib/utils";
+import type { UsageSummary, ApiTokenResponse, ApiTokenCreated } from "../types";
 
 const PROVIDERS = [
   { id: "none", name: "Local (No Provider)", description: "Offline deterministic responses for development", free: true },
@@ -35,10 +40,14 @@ interface ProviderConfig {
   base_url?: string;
 }
 
+interface ApiTokenForm {
+  name: string;
+}
+
 export function SettingsPage() {
   const { user, updateUser } = useAuthStore();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"ai" | "account" | "appearance" | "data">("ai");
+  const [activeTab, setActiveTab] = useState<"ai" | "account" | "appearance" | "data" | "tokens">("ai");
   const [providerConfig, setProviderConfig] = useState<ProviderConfig>({ provider: "none" });
   const [showApiKey, setShowApiKey] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
@@ -46,6 +55,13 @@ export function SettingsPage() {
   const [passwordForm, setPasswordForm] = useState({ current: "", new: "", confirm: "" });
   const [accountForm, setAccountForm] = useState({ full_name: user?.full_name || "", email: user?.email || "" });
   const [theme, setTheme] = useState<"light" | "dark" | "system">("system");
+
+  // Data tab state
+  const [exportLoading, setExportLoading] = useState(false);
+  const [deleteAllDataLoading, setDeleteAllDataLoading] = useState(false);
+  const [tokenForm, setTokenForm] = useState<ApiTokenForm>({ name: "" });
+  const [newToken, setNewToken] = useState<ApiTokenCreated | null>(null);
+  const [copiedTokenId, setCopiedTokenId] = useState<number | null>(null);
 
   // Fetch current provider config
   const { data: config, isLoading: configLoading } = useQuery({
@@ -132,6 +148,69 @@ export function SettingsPage() {
     },
   });
 
+  // Data tab mutations
+  const exportDataMutation = useMutation({
+    mutationFn: () => api.exportData(),
+    onSuccess: (data) => {
+      // Trigger download
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `elytra-export-${new Date().toISOString().split("T")[0]}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setSavedMessage("Data exported successfully");
+      setTimeout(() => setSavedMessage(null), 3000);
+      setExportLoading(false);
+    },
+    onError: (error: any) => {
+      setSavedMessage(error.response?.data?.detail || "Failed to export data");
+      setExportLoading(false);
+    },
+  });
+
+  const deleteAllDataMutation = useMutation({
+    mutationFn: () => api.deleteAllData(),
+    onSuccess: () => {
+      // Account remains (password + AI config) but is empty. Clear cached data.
+      queryClient.clear();
+      setSavedMessage("All data deleted. Your account is now empty.");
+      setTimeout(() => setSavedMessage(null), 5000);
+      setDeleteAllDataLoading(false);
+    },
+    onError: (error: any) => {
+      setSavedMessage(error.response?.data?.detail || "Failed to delete all data");
+      setDeleteAllDataLoading(false);
+    },
+  });
+
+  const createTokenMutation = useMutation({
+    mutationFn: (data: ApiTokenForm) => api.createToken(data),
+    onSuccess: (data) => {
+      setNewToken(data);
+      queryClient.invalidateQueries({ queryKey: ["api-tokens"] });
+      setTokenForm({ name: "" });
+      setSavedMessage("API token created — copy it now, it won't be shown again");
+      setTimeout(() => setSavedMessage(null), 5000);
+    },
+    onError: (error: any) => {
+      setSavedMessage(error.response?.data?.detail || "Failed to create token");
+    },
+  });
+
+  const deleteTokenMutation = useMutation({
+    mutationFn: (id: number) => api.deleteToken(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["api-tokens"] });
+      setSavedMessage("Token revoked");
+      setTimeout(() => setSavedMessage(null), 3000);
+    },
+    onError: (error: any) => {
+      setSavedMessage(error.response?.data?.detail || "Failed to revoke token");
+    },
+  });
+
   // Handle provider change
   const handleProviderChange = (provider: ProviderId) => {
     setProviderConfig({ provider, api_key: "", model: "", base_url: "" });
@@ -145,6 +224,7 @@ export function SettingsPage() {
     { id: "account", label: "Account", icon: User },
     { id: "appearance", label: "Appearance", icon: Monitor },
     { id: "data", label: "Data & Privacy", icon: Trash2 },
+    { id: "tokens", label: "API Tokens", icon: Key },
   ];
 
   // Tab bodies are defined as closures so they can read the state and
@@ -596,11 +676,28 @@ export function SettingsPage() {
   const DataTab = () => (
     <div className="space-y-6 max-w-xl">
       <div className="glass-2 rounded-2xl p-6 border border-line">
-        <h2 className="text-lg font-semibold text-ink mb-4">Data Export</h2>
-        <p className="text-ink-soft text-sm mb-4">Download all your data in JSON format.</p>
-        <button className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium glass border border-line text-ink hover:bg-surface-2 transition-colors">
+        <h2 className="text-lg font-semibold text-ink mb-4 flex items-center gap-2">
+          <Download className="w-5 h-5 text-violet" />
+          Data Export
+        </h2>
+        <p className="text-ink-soft text-sm mb-4">Download all your data in JSON format including projects, documents, conversations, memories, and settings.</p>
+        <button
+          onClick={() => {
+            setExportLoading(true);
+            exportDataMutation.mutate();
+          }}
+          disabled={exportLoading || exportDataMutation.isPending}
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium glass border border-line text-ink hover:bg-surface-2 transition-colors disabled:opacity-50"
+        >
           <Download className="w-4 h-4" />
-          Export Data
+          {exportLoading || exportDataMutation.isPending ? (
+            <span className="flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Exporting…
+            </span>
+          ) : (
+            "Export Data"
+          )}
         </button>
       </div>
 
@@ -633,12 +730,227 @@ export function SettingsPage() {
           Permanently delete all your projects, documents, conversations, and memories.
           Your account will remain but will be empty.
         </p>
-        <button className="px-4 py-2.5 rounded-xl font-medium bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 transition-colors">
-          Delete All Data
+        <button
+          onClick={() => {
+            if (confirm("Are you sure you want to delete ALL your data? This cannot be undone.")) {
+              if (prompt("Type 'DELETE ALL DATA' to confirm:") === "DELETE ALL DATA") {
+                setDeleteAllDataLoading(true);
+                deleteAllDataMutation.mutate();
+              }
+            }
+          }}
+          disabled={deleteAllDataLoading || deleteAllDataMutation.isPending}
+          className="px-4 py-2.5 rounded-xl font-medium bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 transition-colors disabled:opacity-50"
+        >
+          {deleteAllDataLoading || deleteAllDataMutation.isPending ? "Deleting…" : "Delete All Data"}
         </button>
       </div>
     </div>
   );
+
+  const TokensTab = () => {
+    const { data: tokens, isLoading: tokensLoading } = useQuery({
+      queryKey: ["api-tokens"],
+      queryFn: () => api.listTokens(),
+    });
+
+    return (
+      <div className="space-y-6 max-w-2xl">
+        {/* Create Token Form */}
+        <div className="glass-2 rounded-2xl p-6 border border-line">
+          <h2 className="text-lg font-semibold text-ink mb-4 flex items-center gap-2">
+            <Key className="w-5 h-5 text-violet" />
+            Create API Token
+          </h2>
+          <p className="text-ink-soft text-sm mb-4">Generate a token for programmatic API access. The token will only be shown once — save it immediately.</p>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              createTokenMutation.mutate(tokenForm);
+            }}
+            className="space-y-4"
+          >
+            <div>
+              <label htmlFor="token_name" className="block text-sm font-medium text-ink mb-1.5">
+                Token Name
+              </label>
+              <input
+                id="token_name"
+                type="text"
+                value={tokenForm.name}
+                onChange={(e) => setTokenForm({ ...tokenForm, name: e.target.value })}
+                placeholder="e.g., CI/CD, External Script, Mobile App"
+                className={cn(
+                  "w-full px-4 py-3 rounded-xl glass border border-line",
+                  "focus:outline-none focus:ring-2 focus:ring-violet/50 focus:border-transparent",
+                  "text-ink placeholder-ink-faint",
+                )}
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={createTokenMutation.isPending || !tokenForm.name.trim()}
+              className="w-full px-4 py-2.5 rounded-xl font-medium bg-violet text-white hover:bg-violet-bright transition-colors disabled:opacity-50"
+            >
+              {createTokenMutation.isPending ? (
+                <span className="flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Creating…
+                </span>
+              ) : (
+                "Create Token"
+              )}
+            </button>
+          </form>
+        </div>
+
+        {/* New Token Display Modal */}
+        {newToken && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+            <div className="glass-2 rounded-2xl p-6 w-full max-w-md border border-line">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-semibold text-ink">Token Created</h2>
+              </div>
+
+              <div className="space-y-4">
+                <div className="p-4 rounded-xl glass border border-line bg-surface-2">
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-xs text-ink-faint font-medium">Your API Token</p>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(newToken.token);
+                        setCopiedTokenId(newToken.id);
+                        setTimeout(() => setCopiedTokenId(null), 2000);
+                      }}
+                      className={cn(
+                        "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
+                        copiedTokenId === newToken.id
+                          ? "bg-green/20 text-green"
+                          : "bg-violet/20 text-violet hover:bg-violet/30"
+                      )}
+                    >
+                      {copiedTokenId === newToken.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Copied!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <code className="text-sm font-mono text-ink break-all select-all">{newToken.token}</code>
+                </div>
+
+                <div className="p-4 rounded-xl border border-red-500/30 bg-red-500/5">
+                  <p className="text-sm text-red-400 flex items-center gap-2">
+                    <Shield className="w-4 h-4 flex-shrink-0" />
+                    <strong>Important:</strong> This token will never be shown again. Store it securely.
+                  </p>
+                </div>
+
+                <div className="text-xs text-ink-faint space-y-1">
+                  <p>Name: {newToken.name}</p>
+                  <p>Created: {new Date(newToken.created_at).toLocaleString()}</p>
+                  <p>Prefix: {newToken.prefix}…</p>
+                </div>
+
+                <button
+                  onClick={() => setNewToken(null)}
+                  className="w-full px-4 py-2.5 rounded-xl font-medium bg-violet text-white hover:bg-violet-bright transition-colors"
+                >
+                  I've Saved This Token
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Token List */}
+        <div className="glass-2 rounded-2xl p-6 border border-line">
+          <h2 className="text-lg font-semibold text-ink mb-4 flex items-center gap-2">
+            <Key className="w-5 h-5 text-violet" />
+            Your API Tokens
+          </h2>
+
+          {tokensLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 className="w-6 h-6 border-2 border-violet/30 border-t-violet rounded-full animate-spin" />
+            </div>
+          ) : tokens?.length === 0 ? (
+            <div className="text-center py-8 text-ink-faint">
+              <Key className="w-12 h-12 mx-auto mb-4 opacity-30" />
+              <p>No API tokens yet. Create one above to get started.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {tokens?.map((token) => (
+                <TokenRow key={token.id} token={token} onDelete={deleteTokenMutation.mutate} isDeleting={deleteTokenMutation.isPending} />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  function TokenRow({ token, onDelete, isDeleting }: { token: ApiTokenResponse; onDelete: (id: number) => void; isDeleting: boolean }) {
+    const [showMenu, setShowMenu] = useState(false);
+
+    return (
+      <div className="glass rounded-xl p-4 border border-line flex items-center justify-between group relative">
+        <div className="flex items-center gap-4 flex-1 min-w-0">
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 bg-violet/10">
+            <Key className="w-5 h-5 text-violet" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-medium text-ink truncate">{token.name}</p>
+            <div className="flex items-center gap-3 text-xs text-ink-faint mt-0.5">
+              <span>Prefix: <code className="font-mono">{token.prefix}…</code></span>
+              <span>Created: {timeAgo(token.created_at)}</span>
+              {token.last_used_at && <span>Last used: {timeAgo(token.last_used_at)}</span>}
+            </div>
+          </div>
+        </div>
+
+        <div className="relative">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowMenu(!showMenu);
+            }}
+            className="p-2 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint opacity-0 group-hover:opacity-100"
+            aria-label="More options"
+          >
+            <RotateCcw className="w-5 h-5" />
+          </button>
+          {showMenu && (
+            <div className="absolute right-0 top-full mt-1 glass-2 rounded-xl py-1 min-w-[150px] border border-line shadow-lg z-10">
+              <button
+                onClick={() => {
+                  if (confirm(`Revoke token "${token.name}"? This cannot be undone.`)) {
+                    onDelete(token.id);
+                  }
+                  setShowMenu(false);
+                }}
+                disabled={isDeleting}
+                className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-red-400 hover:bg-red-500/10"
+              >
+                <Trash2 className="w-4 h-4" />
+                Revoke Token
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full flex flex-col">
@@ -681,6 +993,7 @@ export function SettingsPage() {
         {activeTab === "account" && <AccountTab />}
         {activeTab === "appearance" && <AppearanceTab />}
         {activeTab === "data" && <DataTab />}
+        {activeTab === "tokens" && <TokensTab />}
       </div>
 
       {/* Toast notification */}

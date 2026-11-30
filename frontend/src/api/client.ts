@@ -2,14 +2,23 @@
 // No axios: keeps the dependency tree small.
 
 import type {
+  ActivityEntry,
+  ApiTokenCreate,
+  ApiTokenCreated,
+  ApiTokenResponse,
   ChatResponse,
   ConversationSummary,
+  ConversationExport,
+  DataExportResponse,
+  DashboardTrends,
   Document,
+  DocumentPreview,
   Memory,
   Message,
   Project,
   TokenResponse,
   UsageSummary,
+  UsageTimeSeries,
   User,
 } from "../types";
 
@@ -131,10 +140,14 @@ export const api = {
       { method: "POST", body: form },
     );
   },
-  listDocuments: (projectId?: number) =>
-    request<Document[]>(
-      `/documents${projectId !== undefined ? `?project_id=${projectId}` : ""}`,
-    ),
+  listDocuments: (projectId?: number, q?: string, status?: string) => {
+    const params = new URLSearchParams();
+    if (projectId !== undefined) params.set("project_id", String(projectId));
+    if (q) params.set("q", q);
+    if (status) params.set("status", status);
+    const qs = params.toString();
+    return request<Document[]>(`/documents${qs ? `?${qs}` : ""}`);
+  },
   getDocument: (id: number) => request<Document>(`/documents/${id}`),
   deleteDocument: (id: number) =>
     request<void>(`/documents/${id}`, { method: "DELETE" }),
@@ -160,13 +173,6 @@ export const api = {
     request<void>(`/chat/conversations/${id}`, { method: "DELETE" }),
 
   // --- Memory ---
-  listMemories: (projectId?: number, category?: string) => {
-    const params = new URLSearchParams();
-    if (projectId !== undefined) params.set("project_id", String(projectId));
-    if (category) params.set("category", category);
-    const qs = params.toString();
-    return request<Memory[]>(`/memory${qs ? `?${qs}` : ""}`);
-  },
   createMemory: (payload: {
     content: string;
     category?: Memory["category"];
@@ -201,6 +207,83 @@ export const api = {
     request<UsageSummary>(
       `/usage/summary${days !== undefined ? `?days=${days}` : ""}`,
     ),
+  getUsageSeries: (days?: number) =>
+    request<UsageTimeSeries>(
+      `/usage/series${days !== undefined ? `?days=${days}` : ""}`,
+    ),
+  exportUsageCsv: async (days?: number) => {
+    const qs = days !== undefined ? `?days=${days}` : "";
+    const res = await rawFetch(`/usage/export.csv${qs}`);
+    return res.text();
+  },
+
+  // --- Activity ---
+  listActivity: (limit?: number) =>
+    request<ActivityEntry[]>(
+      `/activity${limit !== undefined ? `?limit=${limit}` : ""}`,
+    ),
+
+  // --- API Tokens ---
+  createToken: (payload: ApiTokenCreate) =>
+    request<ApiTokenCreated>("/tokens", { method: "POST", body: JSON.stringify(payload) }),
+  listTokens: () => request<ApiTokenResponse[]>("/tokens"),
+  deleteToken: (id: number) =>
+    request<void>(`/tokens/${id}`, { method: "DELETE" }),
+
+  // --- Data Operations ---
+  exportData: () => request<DataExportResponse>("/settings/export"),
+  deleteAllData: () =>
+    request<void>("/settings/delete-all-data", { method: "POST" }),
+
+  // --- Projects (extended) ---
+  duplicateProject: (id: number, name?: string) =>
+    request<Project>(`/projects/${id}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  bulkDeleteProjects: (ids: number[]) =>
+    request<void>("/projects/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  getDashboardTrends: (days?: number) =>
+    request<DashboardTrends>(
+      `/projects/dashboard/trends${days !== undefined ? `?days=${days}` : ""}`,
+    ),
+
+  // --- Documents (extended) ---
+  bulkDeleteDocuments: (ids: number[]) =>
+    request<{ deleted: number }>("/documents/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  previewDocument: (id: number) =>
+    request<DocumentPreview>(`/documents/${id}/preview`),
+  downloadDocument: async (id: number) => {
+    const res = await rawFetch(`/documents/${id}/download`);
+    return res.blob();
+  },
+  reindexDocument: (id: number) =>
+    request<Document>(`/documents/${id}/reindex`, { method: "POST" }),
+
+  // --- Chat (extended) ---
+  updateConversation: (id: number, payload: { title?: string; is_pinned?: boolean }) =>
+    request<ConversationSummary>(`/chat/conversations/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  exportConversation: (id: number) =>
+    request<ConversationExport>(`/chat/conversations/${id}/export`),
+
+  // --- Memory (extended) ---
+  listMemories: (projectId?: number, category?: string, query?: string) => {
+    const params = new URLSearchParams();
+    if (projectId !== undefined) params.set("project_id", String(projectId));
+    if (category) params.set("category", category);
+    if (query) params.set("q", query);
+    const qs = params.toString();
+    return request<Memory[]>(`/memory${qs ? `?${qs}` : ""}`);
+  },
 
   // --- Generic HTTP methods (for pages not yet migrated to named methods) ---
   get: <T>(path: string) => request<T>(path),
@@ -211,3 +294,29 @@ export const api = {
 };
 
 export { ApiError };
+
+// Raw fetch for endpoints that return non-JSON bodies (CSV, binary downloads).
+// request() JSON-parses every body, which breaks on these.
+async function rawFetch(path: string, options: RequestInit = {}) {
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string>),
+  };
+  if (authToken) {
+    headers["Authorization"] = `Bearer ${authToken}`;
+  }
+  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const data = await res.json();
+      detail = data?.detail ?? detail;
+      if (Array.isArray(detail)) {
+        detail = detail.map((i: { msg?: string }) => i?.msg ?? String(i)).join("; ");
+      }
+    } catch {
+      /* non-JSON error body — keep statusText */
+    }
+    throw new ApiError(res.status, String(detail));
+  }
+  return res;
+}

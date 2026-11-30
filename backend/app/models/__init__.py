@@ -91,6 +91,8 @@ class Conversation(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), default="New conversation", nullable=False)
+    # Pinned conversations float to the top of the list.
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     project: Mapped[Project | None] = relationship(back_populates="conversations")
     messages: Mapped[list["Message"]] = relationship(
@@ -212,6 +214,30 @@ class ActivityLog(Base):
     )
 
 
+class ApiToken(Base):
+    """Personal API tokens: long-lived Bearer credentials for programmatic access."""
+
+    __tablename__ = "api_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    # SHA-256 of the raw token; the raw value is shown exactly once on create.
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    # First 12 chars of the raw token ("ely_" + 8) so tokens stay
+    # distinguishable in the UI.
+    prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+
 __all__ = [
     "User",
     "Project",
@@ -222,4 +248,5 @@ __all__ = [
     "Memory",
     "UsageRecord",
     "ActivityLog",
+    "ApiToken",
 ]

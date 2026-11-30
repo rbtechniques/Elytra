@@ -11,6 +11,7 @@ import {
   Menu,
   ChevronLeft,
   ChevronRight,
+  History,
 } from "lucide-react";
 import { useAuthStore } from "../stores/auth";
 import { cn } from "../lib/utils";
@@ -21,6 +22,7 @@ const NAV_ITEMS = [
   { path: "/knowledge", label: "Knowledge", icon: BookOpen },
   { path: "/projects", label: "Projects", icon: FolderOpen },
   { path: "/memory", label: "Memory", icon: Brain },
+  { path: "/activity", label: "Activity", icon: History },
   { path: "/settings", label: "Settings", icon: Settings },
 ] as const;
 

@@ -43,7 +43,9 @@ export interface ConversationSummary {
   id: number;
   title: string;
   project_id?: number | null;
+  is_pinned?: boolean;
   created_at: string;
+  updated_at?: string;
   message_count: number;
 }
 
@@ -77,6 +79,7 @@ export interface Memory {
   category: "fact" | "preference" | "decision" | "context";
   project_id?: number | null;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface SearchHit {
@@ -84,8 +87,14 @@ export interface SearchHit {
   document_title: string;
   chunk_id: number;
   snippet: string;
+  context: string;
   page?: number | null;
   score: number;
+}
+
+export interface SearchResponse {
+  query: string;
+  hits: SearchHit[];
 }
 
 export interface DocumentResponse {
@@ -98,6 +107,13 @@ export interface DocumentResponse {
   chunk_count: number;
   project_id?: number | null;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface DocumentPreview {
+  document_id: number;
+  chunks: string[];
+  total_chunks: number;
 }
 
 export interface MemoryResponse {
@@ -106,6 +122,7 @@ export interface MemoryResponse {
   category: "fact" | "preference" | "decision" | "context";
   project_id?: number | null;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface MemoryCreate {
@@ -124,6 +141,7 @@ export interface ChatRequest {
   conversation_id?: number;
   project_id?: number;
   document_ids?: number[];
+  top_k?: number;
 }
 
 export interface ProjectResponse {
@@ -138,10 +156,42 @@ export interface ProjectResponse {
   updated_at?: string;
 }
 
+export interface ProjectDuplicateRequest {
+  name?: string;
+}
+
+export interface BulkDeleteRequest {
+  ids: number[];
+}
+
+export interface DashboardTrends {
+  window_days: number;
+  new_projects: number;
+  new_documents: number;
+  new_conversations: number;
+  new_memories: number;
+  total_projects: number;
+  total_documents: number;
+  total_conversations: number;
+  total_memories: number;
+}
+
 export interface UsageBreakdown {
   prompt_tokens: number;
   completion_tokens: number;
   record_count: number;
+}
+
+export interface UsageDailyPoint {
+  date: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  record_count: number;
+}
+
+export interface UsageTimeSeries {
+  period_days: number;
+  points: UsageDailyPoint[];
 }
 
 export interface UsageSummary {
@@ -154,4 +204,56 @@ export interface UsageSummary {
   all_time_prompt_tokens: number;
   all_time_completion_tokens: number;
   all_time_record_count: number;
+}
+
+export interface ActivityEntry {
+  id: number;
+  action: string;
+  detail?: string | null;
+  created_at: string;
+}
+
+export interface ApiTokenCreate {
+  name: string;
+}
+
+export interface ApiTokenResponse {
+  id: number;
+  name: string;
+  prefix: string;
+  created_at: string;
+  last_used_at?: string | null;
+}
+
+export interface ApiTokenCreated extends ApiTokenResponse {
+  token: string;
+}
+
+export interface DataExportResponse {
+  exported_at: string;
+  user: User;
+  projects: ProjectResponse[];
+  documents: DocumentResponse[];
+  memories: MemoryResponse[];
+  conversations: ConversationSummary[];
+  messages: MessageResponse[];
+}
+
+export interface MessageResponse {
+  id: number;
+  role: "user" | "assistant" | "system";
+  content: string;
+  citations: Citation[];
+  created_at: string;
+}
+
+export interface ConversationExport {
+  conversation_id: number;
+  title: string;
+  markdown: string;
+}
+
+export interface ConversationCreate {
+  title: string;
+  project_id?: number;
 }

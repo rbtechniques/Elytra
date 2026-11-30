@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Upload,
@@ -13,34 +13,55 @@ import {
   ChevronDown,
   FilePlus,
   Filter,
+  RefreshCw,
+  CheckSquare,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { DocumentResponse } from "../types";
+import type { DocumentResponse, DocumentPreview } from "../types";
 import { cn, formatBytes, timeAgo } from "../lib/utils";
+
+// Small debounce hook — fires onIdle after `ms` without a new value.
+function useDebounce(value: string, setDebounced: (v: string) => void, ms: number) {
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms, setDebounced]);
+}
 
 export function KnowledgePage() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "ready" | "processing" | "error">("all");
   const [selectedProject, setSelectedProject] = useState<number | "all" | null>(null);
   const [showUpload, setShowUpload] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState<File[]>([]);
   const [uploadMsg, setUploadMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ doc: DocumentResponse; preview: DocumentPreview | null } | null>(null);
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+
+  const projectId =
+    selectedProject !== null && selectedProject !== "all" ? selectedProject : undefined;
+
+  // Defer the keyword search box by ~300ms so typing doesn't fire a request per keystroke.
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  useDebounce(searchQuery, setDebouncedQuery, 300);
 
   // Fetch documents
   const { data: documents, isLoading } = useQuery({
-    queryKey: ["documents", searchQuery, selectedProject],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      if (searchQuery) params.set("q", searchQuery);
-      if (selectedProject !== null && selectedProject !== "all") params.set("project_id", String(selectedProject));
-      return api.listDocuments(selectedProject !== null && selectedProject !== "all" ? selectedProject : undefined);
-    },
+    queryKey: ["documents", debouncedQuery, projectId, statusFilter],
+    queryFn: () =>
+      api.listDocuments(
+        projectId,
+        debouncedQuery || undefined,
+        statusFilter !== "all" ? statusFilter : undefined,
+      ),
   });
 
   // Upload mutation
   const uploadMutation = useMutation({
     mutationFn: async (file: File) => {
-      return api.uploadDocument(file, selectedProject !== null && selectedProject !== "all" ? selectedProject : undefined);
+      return api.uploadDocument(file, projectId);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["documents"] });
@@ -56,14 +77,88 @@ export function KnowledgePage() {
     },
   });
 
-  // Delete mutation
-  const deleteMutation = useMutation({
-    mutationFn: (id: number) => api.deleteDocument(id),
-    onSuccess: () => {
+  // Bulk delete mutation
+  const bulkDeleteMutation = useMutation({
+    mutationFn: (ids: number[]) => api.bulkDeleteDocuments(ids),
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["documents"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      setUploadMsg({ ok: true, text: `Deleted ${res.deleted} document${res.deleted !== 1 ? "s" : ""}.` });
+      setSelected(new Set());
+      setBulkMode(false);
+    },
+    onError: (error) => {
+      setUploadMsg({
+        ok: false,
+        text: error instanceof Error ? error.message : "Bulk delete failed.",
+      });
     },
   });
+
+  // Reindex mutation
+  const reindexMutation = useMutation({
+    mutationFn: (id: number) => api.reindexDocument(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["documents"] });
+      setUploadMsg({ ok: true, text: "Document reindexed." });
+    },
+    onError: (error) => {
+      setUploadMsg({
+        ok: false,
+        text: error instanceof Error ? error.message : "Reindex failed.",
+      });
+    },
+  });
+
+  const toggleSelect = (id: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkDelete = () => {
+    const ids = Array.from(selected);
+    if (ids.length === 0) return;
+    if (confirm(`Delete ${ids.length} document${ids.length > 1 ? "s" : ""}? This cannot be undone.`)) {
+      bulkDeleteMutation.mutate(ids);
+    }
+  };
+
+  const handleDownload = async (doc: DocumentResponse) => {
+    try {
+      const blob = await api.downloadDocument(doc.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setUploadMsg({
+        ok: false,
+        text: error instanceof Error ? error.message : "Download failed.",
+      });
+    }
+  };
+
+  const handlePreview = async (doc: DocumentResponse) => {
+    setPreviewDoc({ doc, preview: null });
+    try {
+      const preview = await api.previewDocument(doc.id);
+      setPreviewDoc({ doc, preview });
+    } catch (error) {
+      setPreviewDoc(null);
+      setUploadMsg({
+        ok: false,
+        text: error instanceof Error ? error.message : "Preview failed.",
+      });
+    }
+  };
 
   // Match the backend's allowed extensions (.pdf, .txt, .md, .docx) — the
   // MIME list dropped .md files, which browsers often report as text/markdown.
@@ -117,12 +212,6 @@ export function KnowledgePage() {
     }
   };
 
-  const handleDelete = (id: number) => {
-    if (confirm("Delete this document? This action cannot be undone.")) {
-      deleteMutation.mutate(id);
-    }
-  };
-
   return (
     <div
       className="h-full flex flex-col"
@@ -160,7 +249,7 @@ export function KnowledgePage() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search documents by title or content…"
+              placeholder="Search documents by title or filename…"
               className={cn(
                 "w-full pl-10 pr-4 py-3 rounded-xl glass border border-line",
                 "focus:outline-none focus:ring-2 focus:ring-violet/50 focus:border-transparent",
@@ -183,8 +272,80 @@ export function KnowledgePage() {
             </select>
             <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 text-ink-faint pointer-events-none" />
           </div>
+          <div className="relative">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as "all" | "ready" | "processing" | "error")}
+              className={cn(
+                "w-full sm:w-40 px-4 py-3 rounded-xl glass border border-line",
+                "focus:outline-none focus:ring-2 focus:ring-violet/50 focus:border-transparent",
+                "text-ink appearance-none cursor-pointer",
+              )}
+              aria-label="Filter by status"
+            >
+              <option value="all">All Status</option>
+              <option value="ready">Ready</option>
+              <option value="processing">Processing</option>
+              <option value="error">Error</option>
+            </select>
+          </div>
+          <button
+            onClick={() => {
+              setBulkMode((v) => !v);
+              setSelected(new Set());
+            }}
+            className={cn(
+              "flex items-center gap-2 px-4 py-3 rounded-xl font-medium border transition-colors",
+              bulkMode
+                ? "bg-violet/20 border-violet/40 text-violet-bright"
+                : "glass border-line text-ink-soft hover:bg-surface-2",
+            )}
+            aria-pressed={bulkMode}
+          >
+            <CheckSquare className="w-5 h-5" />
+            {bulkMode ? "Exit bulk" : "Bulk select"}
+          </button>
         </div>
       </div>
+
+      {/* Bulk-delete action bar */}
+      {bulkMode && (
+        <div
+          className={cn(
+            "glass-2 rounded-2xl px-4 py-3 mb-4 border flex items-center justify-between gap-3",
+            selected.size > 0
+              ? "border-violet/40 bg-violet/10"
+              : "border-line",
+          )}
+        >
+          <p className="text-sm text-ink-soft">
+            {selected.size > 0
+              ? `${selected.size} document${selected.size !== 1 ? "s" : ""} selected`
+              : "Select documents to delete them in one go."}
+          </p>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setSelected(new Set(documents?.map((d) => d.id) ?? []))}
+              className="text-sm text-ink-soft hover:text-ink transition-colors"
+              disabled={!documents?.length}
+            >
+              Select all
+            </button>
+            <button
+              onClick={handleBulkDelete}
+              disabled={selected.size === 0 || bulkDeleteMutation.isPending}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium bg-red-500/15 text-red-300 hover:bg-red-500/25 disabled:opacity-40 transition-colors"
+            >
+              {bulkDeleteMutation.isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Trash2 className="w-4 h-4" />
+              )}
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Documents list */}
       <div className="flex-1 overflow-auto">
@@ -203,8 +364,13 @@ export function KnowledgePage() {
               <DocumentCard
                 key={doc.id}
                 document={doc}
-                onDelete={handleDelete}
-                isDeleting={deleteMutation.isPending}
+                onDownload={() => handleDownload(doc)}
+                onPreview={() => handlePreview(doc)}
+                onReindex={() => reindexMutation.mutate(doc.id)}
+                isReindexing={reindexMutation.isPending}
+                bulkMode={bulkMode}
+                selected={selected.has(doc.id)}
+                onToggleSelect={() => toggleSelect(doc.id)}
               />
             ))}
           </div>
@@ -246,18 +412,72 @@ export function KnowledgePage() {
           selectedProject={selectedProject}
         />
       )}
+
+      {/* Preview modal */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+          <div className="glass-2 rounded-2xl p-6 w-full max-w-lg border border-line max-h-[80vh] flex flex-col">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold text-ink truncate pr-4" title={previewDoc.doc.title}>
+                {previewDoc.doc.title}
+              </h2>
+              <button
+                onClick={() => setPreviewDoc(null)}
+                className="p-2 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {previewDoc.preview === null ? (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="w-6 h-6 animate-spin text-violet" />
+              </div>
+            ) : previewDoc.preview.chunks.length === 0 ? (
+              <p className="text-sm text-ink-soft py-8 text-center">
+                No extractable text in this document yet.
+              </p>
+            ) : (
+              <div className="flex-1 overflow-y-auto space-y-3 pr-2">
+                {previewDoc.preview.chunks.slice(0, 20).map((chunk, i) => (
+                  <blockquote
+                    key={i}
+                    className="text-sm text-ink-soft glass rounded-xl p-3 border border-line whitespace-pre-wrap"
+                  >
+                    {chunk}
+                  </blockquote>
+                ))}
+                {previewDoc.preview.total_chunks > 20 && (
+                  <p className="text-xs text-ink-faint text-center py-2">
+                    Showing first 20 of {previewDoc.preview.total_chunks} chunks
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 function DocumentCard({
   document,
-  onDelete,
-  isDeleting,
+  onDownload,
+  onPreview,
+  onReindex,
+  isReindexing,
+  bulkMode,
+  selected,
+  onToggleSelect,
 }: {
   document: DocumentResponse;
-  onDelete: (id: number) => void;
-  isDeleting: boolean;
+  onDownload: () => void;
+  onPreview: () => void;
+  onReindex: () => void;
+  isReindexing: boolean;
+  bulkMode: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
 }) {
   const [showMenu, setShowMenu] = useState(false);
 
@@ -267,53 +487,89 @@ function DocumentCard({
     return <FileText className="w-10 h-10 text-green-400" />;
   };
 
+  const statusColor =
+    document.status === "ready"
+      ? "text-emerald-400"
+      : document.status === "error"
+        ? "text-red-400"
+        : "text-amber-400";
+
   return (
-    <div className="glass-2 rounded-2xl p-4 border border-line hover:bg-surface-2 transition-colors group relative">
+    <div
+      className={cn(
+        "glass-2 rounded-2xl p-4 border transition-colors group relative",
+        bulkMode ? "cursor-pointer" : "hover:bg-surface-2",
+        bulkMode && selected ? "border-violet/50 bg-violet/10" : "border-line",
+      )}
+      onClick={bulkMode ? onToggleSelect : undefined}
+      role={bulkMode ? "checkbox" : undefined}
+      aria-checked={bulkMode ? selected : undefined}
+    >
       <div className="flex items-start justify-between mb-3">
-        <div className="w-14 h-14 rounded-xl flex items-center justify-center bg-surface-2">
-          {iconForMime(document.mime_type)}
-        </div>
-        <div className="relative">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowMenu(!showMenu);
-            }}
-            className="p-2 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint opacity-0 group-hover:opacity-100"
-            aria-label="More options"
-          >
-            <MoreVertical className="w-5 h-5" />
-          </button>
-          {showMenu && (
-            <div className="absolute right-0 top-full mt-1 glass-2 rounded-xl py-1 min-w-[140px] border border-line shadow-lg z-10">
-              <button
-                onClick={() => window.open(`/uploads/${document.filename}`, "_blank")}
-                className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-ink hover:bg-surface-2"
-              >
-                <Eye className="w-4 h-4" />
-                View
-              </button>
-              <button
-                onClick={() => window.open(`/uploads/${document.filename}`, "_blank")}
-                className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-ink hover:bg-surface-2"
-              >
-                <Download className="w-4 h-4" />
-                Download
-              </button>
-              <button
-                onClick={() => {
-                  onDelete(document.id);
-                  setShowMenu(false);
-                }}
-                disabled={isDeleting}
-                className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-red-400 hover:bg-red-500/10"
-              >
-                <Trash2 className="w-4 h-4" />
-                Delete
-              </button>
-            </div>
+        <div className="flex items-center gap-3">
+          {bulkMode && (
+            <span
+              className={cn(
+                "w-5 h-5 rounded-md flex items-center justify-center border",
+                selected ? "bg-violet border-violet" : "border-line",
+              )}
+            >
+              {selected && <CheckSquare className="w-4 h-4 text-white" />}
+            </span>
           )}
+          <div className="w-14 h-14 rounded-xl flex items-center justify-center bg-surface-2">
+            {iconForMime(document.mime_type)}
+          </div>
         </div>
+        {!bulkMode && (
+          <div className="relative">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowMenu(!showMenu);
+              }}
+              className="p-2 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint opacity-0 group-hover:opacity-100"
+              aria-label="More options"
+            >
+              <MoreVertical className="w-5 h-5" />
+            </button>
+            {showMenu && (
+              <div className="absolute right-0 top-full mt-1 glass-2 rounded-xl py-1 min-w-[140px] border border-line shadow-lg z-10">
+                <button
+                  onClick={() => {
+                    onPreview();
+                    setShowMenu(false);
+                  }}
+                  className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-ink hover:bg-surface-2"
+                >
+                  <Eye className="w-4 h-4" />
+                  Preview
+                </button>
+                <button
+                  onClick={() => {
+                    onDownload();
+                    setShowMenu(false);
+                  }}
+                  className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-ink hover:bg-surface-2"
+                >
+                  <Download className="w-4 h-4" />
+                  Download
+                </button>
+                <button
+                  onClick={() => {
+                    onReindex();
+                    setShowMenu(false);
+                  }}
+                  disabled={isReindexing}
+                  className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-ink hover:bg-surface-2 disabled:opacity-50"
+                >
+                  <RefreshCw className={cn("w-4 h-4", isReindexing && "animate-spin")} />
+                  Reindex
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <h3 className="font-medium text-ink mb-1 truncate" title={document.title}>
@@ -329,7 +585,7 @@ function DocumentCard({
       </div>
 
       <div className="flex items-center justify-between">
-        <span>
+        <span className={cn("text-xs font-medium", statusColor)}>
           {document.status.charAt(0).toUpperCase() + document.status.slice(1)}
         </span>
         <span className="text-xs text-ink-faint">{timeAgo(document.created_at)}</span>

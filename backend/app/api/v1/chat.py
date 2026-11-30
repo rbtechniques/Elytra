@@ -7,13 +7,15 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_user, get_db, log_activity
 from app.models import Conversation, Document, Message, Project, User
 from app.schemas import (
     ChatRequest,
     ChatResponse,
     Citation,
     ConversationSummary,
+    ConversationUpdate,
+    ConversationExport,
     MessageResponse,
     ConversationCreate,
 )
@@ -163,7 +165,7 @@ async def chat(
         user_id=user.id,
         project_id=req.project_id,
         document_ids=req.document_ids,
-        top_k=5,
+        top_k=req.top_k,
         embedding_provider=provider,
         embedding_api_key=api_key,
         embedding_base_url=base_url,
@@ -278,6 +280,22 @@ async def chat(
     )
 
 
+def _conversation_summary(db: Session, conv: Conversation) -> ConversationSummary:
+    """Build a ConversationSummary, counting messages along the way."""
+    msg_ct = db.scalar(
+        select(func.count(Message.id)).where(Message.conversation_id == conv.id)
+    )
+    return ConversationSummary(
+        id=conv.id,
+        title=conv.title,
+        project_id=conv.project_id,
+        is_pinned=conv.is_pinned,
+        created_at=conv.created_at,
+        updated_at=conv.updated_at,
+        message_count=msg_ct or 0,
+    )
+
+
 @router.post("/conversations", response_model=ConversationSummary, status_code=status.HTTP_201_CREATED)
 def create_conversation(
     req: ConversationCreate,
@@ -296,15 +314,10 @@ def create_conversation(
         title=req.title,
     )
     db.add(conv)
+    log_activity(db, user, "conversation.created", conv.title)
     db.commit()
     db.refresh(conv)
-    return ConversationSummary(
-        id=conv.id,
-        title=conv.title,
-        project_id=conv.project_id,
-        created_at=conv.created_at,
-        message_count=0,
-    )
+    return _conversation_summary(db, conv)
 
 
 @router.get("/conversations", response_model=list[ConversationSummary])
@@ -316,24 +329,76 @@ def list_conversations(
     stmt = select(Conversation).where(Conversation.user_id == user.id)
     if project_id is not None:
         stmt = stmt.where(Conversation.project_id == project_id)
-    stmt = stmt.order_by(Conversation.updated_at.desc())
+    # Pinned conversations float to the top, then recency within each group.
+    stmt = stmt.order_by(
+        Conversation.is_pinned.desc(), Conversation.updated_at.desc()
+    )
 
     convs = db.scalars(stmt).all()
-    result = []
-    for c in convs:
-        msg_ct = db.scalar(
-            select(func.count(Message.id)).where(Message.conversation_id == c.id)
-        )
-        result.append(
-            ConversationSummary(
-                id=c.id,
-                title=c.title,
-                project_id=c.project_id,
-                created_at=c.created_at,
-                message_count=msg_ct or 0,
-            )
-        )
-    return result
+    return [_conversation_summary(db, c) for c in convs]
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationSummary)
+def update_conversation(
+    conversation_id: int,
+    req: ConversationUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Rename a conversation and/or pin it to the top of the workspace list."""
+    conv = db.get(Conversation, conversation_id)
+    if conv is None or conv.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    if req.title is not None:
+        conv.title = req.title
+    if req.is_pinned is not None:
+        conv.is_pinned = req.is_pinned
+
+    log_activity(db, user, "conversation.updated", conv.title)
+    db.commit()
+    db.refresh(conv)
+    return _conversation_summary(db, conv)
+
+
+@router.get("/conversations/{conversation_id}/export", response_model=ConversationExport)
+def export_conversation(
+    conversation_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Render a conversation as Markdown for download, copy, or archiving."""
+    conv = db.get(Conversation, conversation_id)
+    if conv is None or conv.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    msgs = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.id.asc())
+    ).all()
+
+    lines = [f"# {conv.title}", ""]
+    for m in msgs:
+        lines.append(f"## {'You' if m.role == 'user' else 'ELYTRA'}")
+        lines.append("")
+        lines.append(m.content)
+        citations = _parse_citations(m.citations_json)
+        if citations:
+            lines.append("")
+            lines.append("**Sources:**")
+            for i, c in enumerate(citations, 1):
+                page = f", page {c.page}" if c.page else ""
+                lines.append(f"{i}. {c.document_title}{page}")
+        lines.append("")
+
+    log_activity(db, user, "conversation.exported", conv.title)
+    db.commit()
+    return ConversationExport(
+        conversation_id=conv.id,
+        title=conv.title,
+        markdown="\n".join(lines),
+    )
 
 
 @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageResponse])
@@ -373,5 +438,6 @@ def delete_conversation(
     if conv is None or conv.user_id != user.id:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
+    log_activity(db, user, "conversation.deleted", conv.title)
     db.delete(conv)
     db.commit()

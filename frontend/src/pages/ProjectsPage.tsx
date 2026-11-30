@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -13,6 +13,7 @@ import {
   Loader2,
   Archive,
   ArchiveRestore,
+  Copy,
 } from "lucide-react";
 import { api } from "../api/client";
 import type { ProjectResponse } from "../types";
@@ -24,6 +25,7 @@ export function ProjectsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectResponse | null>(null);
   const [formData, setFormData] = useState({ name: "", description: "", color: "#7C5CFF" });
+  const [selectedProjects, setSelectedProjects] = useState<Set<number>>(new Set());
   const showNewFromUrl = searchParams.get("new") === "true";
 
   const { data: projects, isLoading } = useQuery({
@@ -76,6 +78,28 @@ export function ProjectsPage() {
     onError: (error) => console.error("Archive failed:", error),
   });
 
+  // Duplicate project mutation
+  const duplicateMutation = useMutation({
+    mutationFn: ({ id, name }: { id: number; name?: string }) =>
+      api.duplicateProject(id, name),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
+    },
+    onError: (error) => console.error("Duplicate failed:", error),
+  });
+
+  // Bulk delete projects mutation
+  const bulkDeleteMutation = useMutation({
+    mutationFn: (ids: number[]) => api.bulkDeleteProjects(ids),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      setSelectedProjects(new Set());
+    },
+    onError: (error) => console.error("Bulk delete failed:", error),
+  });
+
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name.trim()) return;
@@ -103,8 +127,39 @@ export function ProjectsPage() {
     }
   };
 
+  const handleDuplicate = (project: ProjectResponse) => {
+    const name = prompt("Enter name for duplicate:", `${project.name} (copy)`);
+    if (name) {
+      duplicateMutation.mutate({ id: project.id, name });
+    }
+  };
+
   const handleArchiveToggle = (id: number, archived: boolean) => {
     archiveMutation.mutate({ id, archived: !archived });
+  };
+
+  const handleSelectToggle = (id: number) => {
+    setSelectedProjects((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSelectAll = (projectList: ProjectResponse[]) => {
+    if (selectedProjects.size === projectList.length) {
+      setSelectedProjects(new Set());
+    } else {
+      setSelectedProjects(new Set(projectList.map((p) => p.id)));
+    }
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedProjects.size === 0) return;
+    if (confirm(`Delete ${selectedProjects.size} project(s)? This cannot be undone.`)) {
+      bulkDeleteMutation.mutate(Array.from(selectedProjects));
+    }
   };
 
   const COLORS = [
@@ -142,16 +197,28 @@ export function ProjectsPage() {
           <h1 className="text-2xl font-bold text-ink">Projects</h1>
           <p className="text-ink-soft mt-1">Organize your work into dedicated project spaces</p>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium",
-            "bg-violet text-white hover:bg-violet-bright transition-colors",
+        <div className="flex items-center gap-3">
+          {selectedProjects.size > 0 && (
+            <button
+              onClick={handleBulkDelete}
+              disabled={bulkDeleteMutation.isPending}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-colors disabled:opacity-50"
+            >
+              <Trash2 className="w-5 h-5" />
+              <span>Delete Selected ({selectedProjects.size})</span>
+            </button>
           )}
-        >
-          <Plus className="w-5 h-5" />
-          <span>New Project</span>
-        </button>
+          <button
+            onClick={() => setShowCreate(true)}
+            className={cn(
+              "flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium",
+              "bg-violet text-white hover:bg-violet-bright transition-colors",
+            )}
+          >
+            <Plus className="w-5 h-5" />
+            <span>New Project</span>
+          </button>
+        </div>
       </div>
 
       {/* Active projects */}
@@ -164,18 +231,19 @@ export function ProjectsPage() {
         {activeProjects.length === 0 ? (
           <EmptyState onCreate={() => setShowCreate(true)} />
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {activeProjects.map((project) => (
-              <ProjectCard
-                key={project.id}
-                project={project}
-                onEdit={handleEditClick}
-                onDelete={handleDelete}
-                onArchive={handleArchiveToggle}
-                isDeleting={deleteMutation.isPending}
-              />
-            ))}
-          </div>
+          <>
+            <ProjectList
+              projects={activeProjects}
+              selectedProjects={selectedProjects}
+              onSelectToggle={handleSelectToggle}
+              onSelectAll={handleSelectAll}
+              onEdit={handleEditClick}
+              onDelete={handleDelete}
+              onDuplicate={handleDuplicate}
+              onArchive={handleArchiveToggle}
+              isDeleting={deleteMutation.isPending}
+            />
+          </>
         )}
       </section>
 
@@ -186,19 +254,17 @@ export function ProjectsPage() {
             <h2 className="text-lg font-semibold text-ink">Archived</h2>
             <span className="text-sm text-ink-faint">{archivedProjects.length} project{archivedProjects.length !== 1 ? "s" : ""}</span>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {archivedProjects.map((project) => (
-              <ProjectCard
-                key={project.id}
-                project={project}
-                onEdit={handleEditClick}
-                onDelete={handleDelete}
-                onArchive={handleArchiveToggle}
-                isDeleting={deleteMutation.isPending}
-                isArchived
-              />
-            ))}
-          </div>
+          <ProjectList
+            projects={archivedProjects}
+            selectedProjects={selectedProjects}
+            onSelectToggle={handleSelectToggle}
+            onSelectAll={handleSelectAll}
+            onEdit={handleEditClick}
+            onDelete={handleDelete}
+            onDuplicate={handleDuplicate}
+            onArchive={handleArchiveToggle}
+            isDeleting={deleteMutation.isPending}
+          />
         </section>
       )}
 
@@ -224,28 +290,115 @@ export function ProjectsPage() {
   );
 }
 
-function ProjectCard({
-  project,
+function SelectAllCheckbox({
+  checked,
+  indeterminate,
+  onChange,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  onChange: () => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      checked={checked}
+      onChange={onChange}
+      className="w-4 h-4 rounded border-line text-violet focus:ring-violet"
+    />
+  );
+}
+
+function ProjectList({
+  projects,
+  selectedProjects,
+  onSelectToggle,
+  onSelectAll,
   onEdit,
   onDelete,
+  onDuplicate,
   onArchive,
   isDeleting,
-  isArchived = false,
 }: {
-  project: ProjectResponse;
+  projects: ProjectResponse[];
+  selectedProjects: Set<number>;
+  onSelectToggle: (id: number) => void;
+  onSelectAll: (projects: ProjectResponse[]) => void;
   onEdit: (project: ProjectResponse) => void;
   onDelete: (id: number) => void;
+  onDuplicate: (project: ProjectResponse) => void;
   onArchive: (id: number, archived: boolean) => void;
   isDeleting: boolean;
-  isArchived?: boolean;
+}) {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {/* Select all checkbox row (only shown when there are multiple projects) */}
+      {projects.length > 1 && (
+        <div className="col-span-full sm:col-span-2 lg:col-span-3 glass-2 rounded-2xl p-3 border border-line flex items-center gap-3">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <SelectAllCheckbox
+              checked={selectedProjects.size === projects.length && projects.length > 0}
+              indeterminate={selectedProjects.size > 0 && selectedProjects.size < projects.length}
+              onChange={() => onSelectAll(projects)}
+            />
+            <span className="text-sm text-ink-soft">Select all</span>
+          </label>
+          {selectedProjects.size > 0 && (
+            <span className="text-xs text-ink-faint ml-auto">
+              {selectedProjects.size} selected
+            </span>
+          )}
+        </div>
+      )}
+
+      {projects.map((project) => (
+        <ProjectCard
+          key={project.id}
+          project={project}
+          isSelected={selectedProjects.has(project.id)}
+          onSelectToggle={() => onSelectToggle(project.id)}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onDuplicate={onDuplicate}
+          onArchive={onArchive}
+          isDeleting={isDeleting}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ProjectCard({
+  project,
+  isSelected,
+  onSelectToggle,
+  onEdit,
+  onDelete,
+  onDuplicate,
+  onArchive,
+  isDeleting,
+}: {
+  project: ProjectResponse;
+  isSelected: boolean;
+  onSelectToggle: () => void;
+  onEdit: (project: ProjectResponse) => void;
+  onDelete: (id: number) => void;
+  onDuplicate: (project: ProjectResponse) => void;
+  onArchive: (id: number, archived: boolean) => void;
+  isDeleting: boolean;
 }) {
   const [showMenu, setShowMenu] = useState(false);
 
   return (
     <div
       className={cn(
-        "glass-2 rounded-2xl p-5 border border-line hover:bg-surface-2 transition-colors group relative",
-        "flex flex-col h-full",
+        "glass-2 rounded-2xl p-5 border border-line hover:bg-surface-2 transition-colors group relative flex flex-col h-full",
+        isSelected && "ring-2 ring-violet/50 bg-violet/5",
       )}
       style={{ borderLeft: `4px solid ${project.color}` }}
     >
@@ -268,7 +421,7 @@ function ProjectCard({
             <MoreVertical className="w-5 h-5" />
           </button>
           {showMenu && (
-            <div className="absolute right-0 top-full mt-1 glass-2 rounded-xl py-1 min-w-[150px] border border-line shadow-lg z-10">
+            <div className="absolute right-0 top-full mt-1 glass-2 rounded-xl py-1 min-w-[160px] border border-line shadow-lg z-10">
               <button
                 onClick={() => {
                   onEdit(project);
@@ -281,12 +434,22 @@ function ProjectCard({
               </button>
               <button
                 onClick={() => {
+                  onDuplicate(project);
+                  setShowMenu(false);
+                }}
+                className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-ink hover:bg-surface-2"
+              >
+                <Copy className="w-4 h-4" />
+                Duplicate
+              </button>
+              <button
+                onClick={() => {
                   onArchive(project.id, project.is_archived || false);
                   setShowMenu(false);
                 }}
                 className="w-full px-4 py-2 text-left flex items-center gap-2 text-sm text-ink hover:bg-surface-2"
               >
-                {isArchived ? (
+                {project.is_archived ? (
                   <>
                     <ArchiveRestore className="w-4 h-4" />
                     Restore
@@ -315,7 +478,18 @@ function ProjectCard({
       </div>
 
       <div className="flex-1">
-        <h3 className="font-semibold text-ink mb-1">{project.name}</h3>
+        <div className="flex items-start justify-between gap-2">
+          <label className="flex items-center gap-2 cursor-pointer flex-1">
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onChange={onSelectToggle}
+              className="w-4 h-4 rounded border-line text-violet focus:ring-violet"
+              aria-label="Select project"
+            />
+            <h3 className="font-semibold text-ink truncate">{project.name}</h3>
+          </label>
+        </div>
         {project.description && (
           <p className="text-sm text-ink-faint mb-4 line-clamp-2">{project.description}</p>
         )}

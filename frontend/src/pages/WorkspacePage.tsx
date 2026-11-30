@@ -12,9 +12,13 @@ import {
   Plus,
   Copy,
   AlertCircle,
+  Edit2,
+  Pin,
+  PinOff,
+  Download,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
-import type { ConversationSummary, ChatRequest, Message } from "../types";
+import type { ConversationSummary, ChatRequest, Message, ConversationExport } from "../types";
 import { useAuthStore } from "../stores/auth";
 import { cn, timeAgo } from "../lib/utils";
 
@@ -27,6 +31,8 @@ export function WorkspacePage() {
   const [isComposing, setIsComposing] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [editingConversation, setEditingConversation] = useState<ConversationSummary | null>(null);
+  const [editTitle, setEditTitle] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -47,9 +53,6 @@ export function WorkspacePage() {
   const sendMutation = useMutation({
     mutationFn: (req: ChatRequest) => api.chat(req),
     onSuccess: (response) => {
-      // Optimistically append the new messages so the UI updates instantly.
-      // The active messages query is keyed by the string conversationId from
-      // useParams, so mirror that type here.
       if (conversationId) {
         const key = ["messages", conversationId] as const;
         queryClient.setQueryData<Message[]>(key, (prev) => [
@@ -59,8 +62,6 @@ export function WorkspacePage() {
         ]);
         queryClient.invalidateQueries({ queryKey: key });
       } else {
-        // New conversation: seed the cache under the key the post-navigate
-        // query will use, so it renders immediately without a spinner.
         queryClient.setQueryData<Message[]>(
           ["messages", String(response.conversation_id)],
           [response.user_message, response.assistant_message],
@@ -105,6 +106,32 @@ export function WorkspacePage() {
     },
   });
 
+  // Update conversation (rename / pin)
+  const updateConvMutation = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: { title?: string; is_pinned?: boolean } }) =>
+      api.updateConversation(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      setEditingConversation(null);
+    },
+    onError: (error) => console.error("Update failed:", error),
+  });
+
+  // Export conversation mutation
+  const exportConvMutation = useMutation({
+    mutationFn: (id: number) => api.exportConversation(id),
+    onSuccess: (exportData: ConversationExport) => {
+      const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `conversation-${exportData.conversation_id}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    },
+    onError: (error) => console.error("Export failed:", error),
+  });
+
   // Scroll to bottom
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -137,6 +164,35 @@ export function WorkspacePage() {
     }
   };
 
+  const handleRenameClick = (conv: ConversationSummary) => {
+    setEditingConversation(conv);
+    setEditTitle(conv.title || "");
+  };
+
+  const handleSaveRename = (id: number) => {
+    if (!editTitle.trim()) return;
+    updateConvMutation.mutate({ id, data: { title: editTitle.trim() } });
+  };
+
+  const handlePinToggle = (conv: ConversationSummary, e: React.MouseEvent) => {
+    e.stopPropagation();
+    updateConvMutation.mutate({ id: conv.id, data: { is_pinned: !conv.is_pinned } });
+  };
+
+  const handleExportConversation = (id: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    exportConvMutation.mutate(id);
+  };
+
+  // Sort: pinned first, then by created_at desc
+  const sortedConversations = conversations
+    ? [...conversations].sort((a, b) => {
+        if (a.is_pinned && !b.is_pinned) return -1;
+        if (!a.is_pinned && b.is_pinned) return 1;
+        return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+      })
+    : [];
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* Conversation list sidebar (collapsible on mobile) */}
@@ -156,7 +212,7 @@ export function WorkspacePage() {
           <div className="flex-1 flex items-center justify-center text-ink-soft">
             <div className="w-6 h-6 border-2 border-violet/30 border-t-violet rounded-full animate-spin" />
           </div>
-        ) : conversations?.length === 0 ? (
+        ) : sortedConversations?.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-4 text-center">
             <MessageSquare className="w-12 h-12 text-ink-faint/50 mb-3" />
             <p className="text-ink-soft">No conversations yet</p>
@@ -170,7 +226,7 @@ export function WorkspacePage() {
         ) : (
           <div className="flex-1 overflow-y-auto p-2">
             <ul className="space-y-1" role="list">
-              {conversations?.map((conv) => (
+              {sortedConversations?.map((conv) => (
                 <li key={conv.id} className="relative group">
                   <button
                     onClick={() => navigate(`/workspace/${conv.id}`)}
@@ -182,7 +238,12 @@ export function WorkspacePage() {
                         : "text-ink-soft hover:text-ink",
                     )}
                   >
-                    <span className="font-medium truncate">{conv.title || "Untitled"}</span>
+                    <div className="flex items-center gap-2">
+                      {conv.is_pinned && (
+                        <Pin className="w-4 h-4 text-violet-bright flex-shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="font-medium truncate flex-1">{conv.title || "Untitled"}</span>
+                    </div>
                     <div className="flex items-center justify-between mt-1">
                       <span className="text-xs text-ink-faint">
                         {conv.message_count} messages
@@ -192,13 +253,36 @@ export function WorkspacePage() {
                       </span>
                     </div>
                   </button>
-                  <button
-                    onClick={(e) => handleDeleteConversation(conv.id, e)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg hover:bg-surface-2 transition-colors opacity-0 group-hover:opacity-100 text-ink-faint"
-                    aria-label="Delete conversation"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <button
+                      onClick={(e) => handlePinToggle(conv, e)}
+                      className="p-1.5 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint"
+                      aria-label={conv.is_pinned ? "Unpin conversation" : "Pin conversation"}
+                    >
+                      {conv.is_pinned ? <PinOff className="w-4 h-4" /> : <Pin className="w-4 h-4" />}
+                    </button>
+                    <button
+                      onClick={() => handleRenameClick(conv)}
+                      className="p-1.5 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint"
+                      aria-label="Rename conversation"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={(e) => handleExportConversation(conv.id, e)}
+                      className="p-1.5 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint"
+                      aria-label="Export conversation"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={(e) => handleDeleteConversation(conv.id, e)}
+                      className="p-1.5 rounded-lg hover:bg-red-500/10 transition-colors text-red-400"
+                      aria-label="Delete conversation"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -220,9 +304,14 @@ export function WorkspacePage() {
           <div className="flex-1">
             {conversationId && conversations ? (
               <>
-                <p className="font-medium text-ink truncate">
-                  {conversations.find((c) => c.id === parseInt(conversationId))?.title || "Conversation"}
-                </p>
+                <div className="flex items-center gap-2">
+                  <p className="font-medium text-ink truncate">
+                    {conversations.find((c) => c.id === parseInt(conversationId))?.title || "Conversation"}
+                  </p>
+                  {conversations.find((c) => c.id === parseInt(conversationId))?.is_pinned && (
+                    <Pin className="w-4 h-4 text-violet-bright flex-shrink-0" aria-hidden="true" />
+                  )}
+                </div>
                 <p className="text-xs text-ink-faint">
                   {conversations.find((c) => c.id === parseInt(conversationId))?.message_count || 0} messages
                 </p>
@@ -402,7 +491,7 @@ export function WorkspacePage() {
               New Conversation
             </button>
             <div className="flex-1 overflow-y-auto p-2">
-              {conversations?.map((conv) => (
+              {sortedConversations?.map((conv) => (
                 <button
                   key={conv.id}
                   onClick={() => {
@@ -417,7 +506,12 @@ export function WorkspacePage() {
                       : "text-ink-soft hover:text-ink",
                   )}
                 >
-                  <p className="font-medium truncate">{conv.title || "Untitled"}</p>
+                  <div className="flex items-center gap-2">
+                    {conv.is_pinned && (
+                      <Pin className="w-4 h-4 text-violet-bright flex-shrink-0" aria-hidden="true" />
+                    )}
+                    <p className="font-medium truncate">{conv.title || "Untitled"}</p>
+                  </div>
                   <div className="flex items-center justify-between mt-1 text-xs text-ink-faint">
                     <span>{conv.message_count} messages</span>
                     <span>{timeAgo(conv.created_at)}</span>
@@ -426,6 +520,58 @@ export function WorkspacePage() {
               ))}
             </div>
           </aside>
+        </div>
+      )}
+
+      {/* Rename modal */}
+      {editingConversation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+             onClick={() => setEditingConversation(null)}>
+          <div className="glass-2 rounded-2xl p-6 w-full max-w-md border border-line"
+               onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold text-ink">Rename Conversation</h2>
+              <button onClick={() => setEditingConversation(null)} className="p-2 rounded-lg hover:bg-surface-2 transition-colors text-ink-faint">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={(e) => { e.preventDefault(); handleSaveRename(editingConversation.id); }} className="space-y-4">
+              <div>
+                <label htmlFor="conv-title" className="block text-sm font-medium text-ink mb-1.5">
+                  Title
+                </label>
+                <input
+                  id="conv-title"
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className={cn(
+                    "w-full px-4 py-3 rounded-xl glass border border-line",
+                    "focus:outline-none focus:ring-2 focus:ring-violet/50 focus:border-transparent",
+                    "text-ink placeholder-ink-faint",
+                  )}
+                  placeholder="Conversation title"
+                  autoFocus
+                />
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingConversation(null)}
+                  className="flex-1 px-4 py-2.5 rounded-xl font-medium glass border border-line text-ink hover:bg-surface-2 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 px-4 py-2.5 rounded-xl font-medium bg-violet text-white hover:bg-violet-bright transition-colors"
+                  disabled={!editTitle.trim() || updateConvMutation.isPending}
+                >
+                  {updateConvMutation.isPending ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
