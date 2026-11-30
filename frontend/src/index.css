@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+/* ELYTRA Design System — Tailwind v4 theme tokens.
+   Obsidian / deep navy background, electric violet + blue accents,
+   glass-like surfaces, clean sans-serif. */
+@theme {
+  /* Surfaces */
+  --color-obsidian: #0a0e1a;
+  --color-surface: #111426;
+  --color-surface-2: #171b30;
+  --color-surface-3: #1f2440;
+
+  /* Accents */
+  --color-violet: #7c5cff;
+  --color-violet-bright: #9d7fff;
+  --color-blue: #4a9eff;
+  --color-blue-bright: #7fc0ff;
+
+  /* Text */
+  --color-ink: #f2f4ff;
+  --color-ink-soft: #a7adc7;
+  --color-ink-faint: #6b7194;
+
+  /* Borders / glass */
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-line-strong: rgba(255, 255, 255, 0.14);
+
+  --font-sans: "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+
+  --radius-xl: 1.25rem;
+
+  --shadow-glass: 0 8px 40px rgba(0, 0, 0, 0.45);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-obsidian);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-violet) 40%, transparent);
+  }
+
+  /* Slim scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-surface-3) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--color-surface-3);
+    border-radius: 8px;
+  }
+}
+
+@layer utilities {
+  .glass {
+    background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--color-line);
+  }
+
+  .glass-2 {
+    background: color-mix(in srgb, var(--color-surface-2) 75%, transparent);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--color-line);
+  }
+
+  .text-grad {
+    background: linear-gradient(
+      90deg,
+      var(--color-violet-bright),
+      var(--color-blue-bright)
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .glow-violet {
+    box-shadow: 0 0 32px -6px color-mix(in srgb, var(--color-violet) 55%, transparent);
+  }
+}

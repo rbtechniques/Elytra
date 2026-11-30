@@ -1,0 +1,192 @@
+// Minimal fetch-based API client for ELYTRA backend.
+// No axios: keeps the dependency tree small.
+
+import type {
+  ChatResponse,
+  ConversationSummary,
+  Document,
+  Memory,
+  Message,
+  Project,
+  TokenResponse,
+  User,
+} from "../types";
+
+const BASE = "/api/v1";
+
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  authToken = token;
+}
+
+export function getAuthToken() {
+  return authToken;
+}
+
+class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string>),
+  };
+
+  // Don't set a default Content-Type on multipart uploads.
+  if (!(options.body instanceof FormData) && options.body) {
+    headers["Content-Type"] = headers["Content-Type"] ?? "application/json";
+  }
+
+  if (authToken) {
+    headers["Authorization"] = `Bearer ${authToken}`;
+  }
+
+  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+
+  if (!res.ok) {
+    const detail =
+      data?.detail ?? (typeof data === "string" ? data : res.statusText);
+    throw new ApiError(res.status, String(detail));
+  }
+
+  return data as T;
+}
+
+export const api = {
+  // --- Auth ---
+  register: (payload: {
+    email: string;
+    username: string;
+    password: string;
+    full_name?: string;
+  }) =>
+    request<TokenResponse>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { identifier: string; password: string }) =>
+    request<TokenResponse>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  me: () => request<User>("/auth/me"),
+
+  // --- Projects ---
+  listProjects: () => request<Project[]>("/projects"),
+  createProject: (payload: {
+    name: string;
+    description?: string;
+    color?: string;
+  }) => request<Project>("/projects", { method: "POST", body: JSON.stringify(payload) }),
+  getProject: (id: number) => request<Project>(`/projects/${id}`),
+  updateProject: (id: number, payload: Partial<Project>) =>
+    request<Project>(`/projects/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteProject: (id: number) =>
+    request<void>(`/projects/${id}`, { method: "DELETE" }),
+
+  // --- Documents ---
+  uploadDocument: (file: File, projectId?: number) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (projectId !== undefined) {
+      form.append("project_id", String(projectId));
+    }
+    return request<Document>(
+      `/documents/upload${projectId !== undefined ? `?project_id=${projectId}` : ""}`,
+      { method: "POST", body: form },
+    );
+  },
+  listDocuments: (projectId?: number) =>
+    request<Document[]>(
+      `/documents${projectId !== undefined ? `?project_id=${projectId}` : ""}`,
+    ),
+  getDocument: (id: number) => request<Document>(`/documents/${id}`),
+  deleteDocument: (id: number) =>
+    request<void>(`/documents/${id}`, { method: "DELETE" }),
+
+  // --- Chat ---
+  chat: (payload: {
+    message: string;
+    conversation_id?: number;
+    project_id?: number;
+    document_ids?: number[];
+  }) =>
+    request<ChatResponse>("/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listConversations: (projectId?: number) =>
+    request<ConversationSummary[]>(
+      `/chat/conversations${projectId !== undefined ? `?project_id=${projectId}` : ""}`,
+    ),
+  getMessages: (conversationId: number) =>
+    request<Message[]>(`/chat/conversations/${conversationId}/messages`),
+  deleteConversation: (id: number) =>
+    request<void>(`/chat/conversations/${id}`, { method: "DELETE" }),
+
+  // --- Memory ---
+  listMemories: (projectId?: number, category?: string) => {
+    const params = new URLSearchParams();
+    if (projectId !== undefined) params.set("project_id", String(projectId));
+    if (category) params.set("category", category);
+    const qs = params.toString();
+    return request<Memory[]>(`/memory${qs ? `?${qs}` : ""}`);
+  },
+  createMemory: (payload: {
+    content: string;
+    category?: Memory["category"];
+    project_id?: number;
+  }) => request<Memory>("/memory", { method: "POST", body: JSON.stringify(payload) }),
+  updateMemory: (
+    id: number,
+    payload: { content?: string; category?: Memory["category"] },
+  ) =>
+    request<Memory>(`/memory/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteMemory: (id: number) =>
+    request<void>(`/memory/${id}`, { method: "DELETE" }),
+
+  // --- Settings ---
+  getAIProvider: () => request<{ provider: string; api_key: string | null; model: string | null; base_url: string | null }>("/settings/ai-provider"),
+  saveAIProvider: (payload: { provider: string; api_key?: string; model?: string; base_url?: string }) =>
+    request<{ message: string }>("/settings/ai-provider", { method: "POST", body: JSON.stringify(payload) }),
+  testAIProvider: (payload: { provider: string; api_key?: string; model?: string; base_url?: string }) =>
+    request<{ success: boolean; message: string }>("/settings/ai-provider/test", { method: "POST", body: JSON.stringify(payload) }),
+  updateAccount: (payload: { full_name?: string; email: string }) =>
+    request<{ user: { id: number; email: string; username: string; full_name: string | null } }>("/settings/account", { method: "PATCH", body: JSON.stringify(payload) }),
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    request<{ message: string }>("/settings/password", { method: "POST", body: JSON.stringify(payload) }),
+  deleteAccount: () =>
+    request<void>("/settings/account", { method: "DELETE" }),
+
+  // --- Generic HTTP methods (for pages not yet migrated to named methods) ---
+  get: <T>(path: string) => request<T>(path),
+  post: <T>(path: string, body: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body) }),
+  patch: <T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
+  put: <T>(path: string, body: unknown) => request<T>(path, { method: "PUT", body: JSON.stringify(body) }),
+  delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
+};
+
+export { ApiError };
