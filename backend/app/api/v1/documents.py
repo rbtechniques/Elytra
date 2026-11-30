@@ -102,7 +102,10 @@ async def upload_document(
     # Process document in background (chunking + embeddings).
     try:
         await process_document_chunks(db, doc.id, str(STORAGE_ROOT / doc.storage_path))
-    except Exception:
+    except Exception as _exc:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        print(f"[documents] processing doc {doc.id} failed: {_exc!r}")
         doc.status = "error"
         db.commit()
 
