@@ -32,7 +32,7 @@ export function DashboardPage() {
       total_documents: number;
       total_conversations: number;
       total_memories: number;
-    }>("/dashboard/stats"),
+    }>("/projects/dashboard/stats"),
   });
 
   const handleNewProject = () => {
