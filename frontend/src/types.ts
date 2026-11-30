@@ -137,3 +137,21 @@ export interface ProjectResponse {
   is_archived?: boolean;
   updated_at?: string;
 }
+
+export interface UsageBreakdown {
+  prompt_tokens: number;
+  completion_tokens: number;
+  record_count: number;
+}
+
+export interface UsageSummary {
+  period_days: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  record_count: number;
+  by_kind: Record<string, UsageBreakdown>;
+  by_model: Record<string, UsageBreakdown>;
+  all_time_prompt_tokens: number;
+  all_time_completion_tokens: number;
+  all_time_record_count: number;
+}

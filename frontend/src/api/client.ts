@@ -9,6 +9,7 @@ import type {
   Message,
   Project,
   TokenResponse,
+  UsageSummary,
   User,
 } from "../types";
 
@@ -194,6 +195,12 @@ export const api = {
     request<{ message: string }>("/settings/password", { method: "POST", body: JSON.stringify(payload) }),
   deleteAccount: () =>
     request<void>("/settings/account", { method: "DELETE" }),
+
+  // --- Usage ---
+  getUsageSummary: (days?: number) =>
+    request<UsageSummary>(
+      `/usage/summary${days !== undefined ? `?days=${days}` : ""}`,
+    ),
 
   // --- Generic HTTP methods (for pages not yet migrated to named methods) ---
   get: <T>(path: string) => request<T>(path),

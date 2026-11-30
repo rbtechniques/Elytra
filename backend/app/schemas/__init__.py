@@ -175,3 +175,25 @@ class DashboardStats(BaseModel):
     total_documents: int
     total_conversations: int
     total_memories: int
+
+
+# --- Usage ---
+class UsageBreakdown(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    record_count: int = 0
+
+
+class UsageSummary(BaseModel):
+    # The window the period-scoped numbers cover.
+    period_days: int
+    prompt_tokens: int
+    completion_tokens: int
+    record_count: int
+    # Period-scoped breakdowns (a key with 0 tokens may be absent).
+    by_kind: dict[str, UsageBreakdown]
+    by_model: dict[str, UsageBreakdown]
+    # All-time totals for this user.
+    all_time_prompt_tokens: int
+    all_time_completion_tokens: int
+    all_time_record_count: int

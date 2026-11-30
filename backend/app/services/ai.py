@@ -30,7 +30,8 @@ class AIProvider(ABC):
         ...
 
     @abstractmethod
-    async def embedding(self, text: str, model: str) -> list[float]:
+    async def embedding(self, text: str, model: str) -> tuple[list[float], dict[str, int]]:
+        """Return (vector, usage_dict) where usage has prompt_tokens, completion_tokens."""
         ...
 
 
@@ -70,11 +71,15 @@ class NoneProvider(AIProvider):
         completion_tokens = len(response.split()) * 1.3
         return response, {"prompt_tokens": int(prompt_tokens), "completion_tokens": int(completion_tokens)}
 
-    async def embedding(self, text: str, model: str) -> list[float]:
+    async def embedding(self, text: str, model: str) -> tuple[list[float], dict[str, int]]:
         import hashlib
 
         digest = hashlib.sha256(text.encode()).digest()
-        return [(b - 127.5) / 127.5 for b in digest] * 12  # 384-dim
+        vector = [(b - 127.5) / 127.5 for b in digest] * 12  # 384-dim
+        # Hash stub: no real provider call, so estimate tokens the same way
+        # chat does (word-count x 1.3) to keep usage non-zero in dev.
+        usage = {"prompt_tokens": int(len(text.split()) * 1.3), "completion_tokens": 0}
+        return vector, usage
 
 
 class OpenAIProvider(AIProvider):
@@ -114,7 +119,7 @@ class OpenAIProvider(AIProvider):
             "completion_tokens": usage.get("completion_tokens", 0),
         }
 
-    async def embedding(self, text: str, model: str) -> list[float]:
+    async def embedding(self, text: str, model: str) -> tuple[list[float], dict[str, int]]:
         resp = await self.client.post(
             f"{self.base_url}/embeddings",
             headers={"Authorization": f"Bearer {self.api_key}"},
@@ -125,7 +130,13 @@ class OpenAIProvider(AIProvider):
                 f"AI embedding request failed: {resp.status_code} {resp.text[:500]}"
             )
         data = resp.json()
-        return data["data"][0]["embedding"]
+        usage = data.get("usage", {})
+        # OpenAI embeddings report prompt_tokens + total_tokens (no completion
+        # tokens), so completion is 0.
+        return data["data"][0]["embedding"], {
+            "prompt_tokens": usage.get("prompt_tokens", 0),
+            "completion_tokens": usage.get("completion_tokens", 0),
+        }
 
     async def close(self):
         await self.client.aclose()
@@ -177,13 +188,15 @@ class AnthropicProvider(AIProvider):
             "completion_tokens": usage.get("output_tokens", 0),
         }
 
-    async def embedding(self, text: str, model: str) -> list[float]:
+    async def embedding(self, text: str, model: str) -> tuple[list[float], dict[str, int]]:
         # Anthropic doesn't have a separate embeddings endpoint yet.
         # Fall back to a hash vector for now; replace when available.
         import hashlib
 
         digest = hashlib.sha256(text.encode()).digest()
-        return [(b - 127.5) / 127.5 for b in digest] * 12
+        vector = [(b - 127.5) / 127.5 for b in digest] * 12
+        usage = {"prompt_tokens": int(len(text.split()) * 1.3), "completion_tokens": 0}
+        return vector, usage
 
     async def close(self):
         await self.client.aclose()
@@ -236,7 +249,7 @@ async def get_embedding(
     provider: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
-) -> list[float]:
+) -> tuple[list[float], dict[str, int]]:
     settings = get_settings()
     prov = get_provider(provider, api_key, base_url)
     return await prov.embedding(text, model or settings.ai_embedding_model)

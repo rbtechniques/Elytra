@@ -11,7 +11,7 @@ from typing import Iterable
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import Document, DocumentChunk, User
+from app.models import Document, DocumentChunk, UsageRecord, User
 from app.schemas import SearchHit
 
 # --------------------------------------------------------------------
@@ -115,14 +115,18 @@ async def get_embedding(
     provider: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
-) -> list[float]:
+    model: str | None = None,
+) -> tuple[list[float], dict[str, int]]:
     """Get an embedding for `text` using the configured AI provider.
-    Returns a vector of floats. Falls back to a deterministic hash vector
-    when no provider is configured (dev-friendly, zero-cost).
+    Returns a (vector, usage_dict) pair. The provider layer falls back to a
+    deterministic hash vector when no provider is configured (dev-friendly,
+    zero-cost), and reports a token estimate so usage isn't silently dropped.
     """
     from app.services.ai import get_embedding as ai_get_embedding
 
-    return await ai_get_embedding(text, provider=provider, api_key=api_key, base_url=base_url)
+    return await ai_get_embedding(
+        text, provider=provider, api_key=api_key, base_url=base_url, model=model
+    )
 
 
 async def process_document_chunks(
@@ -174,9 +178,24 @@ async def process_document_chunks(
         else {}
     )
 
-    # Generate embeddings and store.
+    # Embedding model actually used for this batch — recorded on the usage row
+    # so the summary can break down by model.
+    embedding_model = get_settings().ai_embedding_model
+
+    # Generate embeddings and store. Accumulate embedding tokens across all
+    # chunks, then record a single batched usage row per document rather than
+    # one row per chunk (avoids row explosion on large docs).
+    emb_prompt_tokens = 0
+    emb_completion_tokens = 0
     for c in all_chunks:
-        embedding = await get_embedding(c["content"], **provider_args)
+        embedding, emb_usage = await get_embedding(
+            c["content"],
+            model=embedding_model,
+            **provider_args,
+        )
+        emb_prompt_tokens += emb_usage.get("prompt_tokens", 0)
+        emb_completion_tokens += emb_usage.get("completion_tokens", 0)
+
         embedding_json = json.dumps(embedding)
 
         chunk = DocumentChunk(
@@ -190,6 +209,18 @@ async def process_document_chunks(
 
     document.chunk_count = len(all_chunks)
     document.status = "ready"
+
+    if document.user_id and (emb_prompt_tokens or emb_completion_tokens):
+        db.add(
+            UsageRecord(
+                user_id=document.user_id,
+                kind="embedding",
+                model=embedding_model,
+                prompt_tokens=emb_prompt_tokens,
+                completion_tokens=emb_completion_tokens,
+            )
+        )
+
     db.commit()
     return len(all_chunks)
 
@@ -243,8 +274,9 @@ async def search_chunks(
     # Embed the query only when there's something to search, and degrade to
     # text-overlap scoring if the provider has no working embeddings endpoint.
     query_embedding: list[float] | None = None
+    query_emb_usage: dict[str, int] = {}
     try:
-        query_embedding = await get_embedding(
+        query_embedding, query_emb_usage = await get_embedding(
             query,
             provider=embedding_provider,
             api_key=embedding_api_key,
@@ -252,6 +284,21 @@ async def search_chunks(
         )
     except Exception:
         query_embedding = None
+
+    # Record a usage row when the query embedding succeeded. Only committed
+    # here — the caller (chat endpoint) will commit its own work; adding this
+    # now lets it ride that commit, and degrades to no-op if we never get a
+    # real vector.
+    if query_embedding is not None and user_id:
+        db.add(
+            UsageRecord(
+                user_id=user_id,
+                kind="embedding",
+                model=get_settings().ai_embedding_model,
+                prompt_tokens=query_emb_usage.get("prompt_tokens", 0),
+                completion_tokens=query_emb_usage.get("completion_tokens", 0),
+            )
+        )
 
     scored = []
     for chunk in chunks:

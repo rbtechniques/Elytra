@@ -18,6 +18,7 @@ from app.schemas import (
     ConversationCreate,
 )
 from app.services import search_chunks
+from app.core.config import get_settings
 from app.services.ai import chat_completion
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -135,10 +136,15 @@ async def chat(
     # out of the box with a shared gateway key.
     provider, api_key, base_url, model = _user_ai_settings(user)
 
+    # The effective model name actually sent to the provider — recorded on
+    # UsageRecord rows so the usage summary can break down by model.
+    effective_model = model or get_settings().ai_chat_model
+
     # If this is the first user message, auto-title the conversation.
+    title_usage = {"prompt_tokens": 0, "completion_tokens": 0}
     if conv.title == "New conversation":
         title_prompt = f"Create a 3-5 word title for this question: {req.message}"
-        title_resp, _ = await chat_completion(
+        title_resp, title_usage = await chat_completion(
             [{"role": "user", "content": title_prompt}],
             max_tokens=20,
             temperature=0.0,
@@ -229,17 +235,21 @@ async def chat(
     )
     db.add(asst_msg)
 
-    # Record usage.
+    # Record usage — fold in the auto-title call so a fresh conversation's
+    # total isn't undercounted.
     from app.models import UsageRecord
 
-    if usage.get("prompt_tokens", 0) or usage.get("completion_tokens", 0):
+    total_prompt = usage.get("prompt_tokens", 0) + title_usage.get("prompt_tokens", 0)
+    total_completion = usage.get("completion_tokens", 0) + title_usage.get("completion_tokens", 0)
+
+    if total_prompt or total_completion:
         db.add(
             UsageRecord(
                 user_id=user.id,
                 kind="chat",
-                model="",  # filled by provider
-                prompt_tokens=usage.get("prompt_tokens", 0),
-                completion_tokens=usage.get("completion_tokens", 0),
+                model=effective_model,
+                prompt_tokens=total_prompt,
+                completion_tokens=total_completion,
             )
         )
 

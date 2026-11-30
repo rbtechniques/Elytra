@@ -13,10 +13,12 @@ import {
   Sun,
   Monitor,
   Download,
+  BarChart3,
 } from "lucide-react";
 import { api } from "../api/client";
 import { useAuthStore } from "../stores/auth";
 import { cn } from "../lib/utils";
+import type { UsageSummary } from "../types";
 
 const PROVIDERS = [
   { id: "none", name: "Local (No Provider)", description: "Offline deterministic responses for development", free: true },
@@ -49,6 +51,12 @@ export function SettingsPage() {
   const { data: config, isLoading: configLoading } = useQuery({
     queryKey: ["ai-config"],
     queryFn: () => api.getAIProvider(),
+  });
+
+  // Fetch usage summary (30-day window)
+  const { data: usage, isLoading: usageLoading } = useQuery({
+    queryKey: ["usage-summary"],
+    queryFn: () => api.getUsageSummary(30),
   });
 
   // Sync local state from the loaded config (no render-time side effects).
@@ -341,6 +349,24 @@ export function SettingsPage() {
           </div>
         </div>
       )}
+
+      {/* Usage */}
+      <div className="glass-2 rounded-2xl p-6 border border-line">
+        <h2 className="text-lg font-semibold text-ink mb-4 flex items-center gap-2">
+          <BarChart3 className="w-5 h-5 text-violet" />
+          Usage
+        </h2>
+        {usageLoading ? (
+          <div className="flex items-center gap-2 text-ink-soft text-sm">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Loading usage…
+          </div>
+        ) : usage ? (
+          <UsagePanel usage={usage} />
+        ) : (
+          <p className="text-sm text-ink-faint">No usage data yet.</p>
+        )}
+      </div>
     </div>
   );
 
@@ -705,5 +731,75 @@ function ProviderOption({
         </svg>
       )}
     </button>
+  );
+}
+
+function UsagePanel({ usage }: { usage: UsageSummary }) {
+  const totalPeriod = usage.prompt_tokens + usage.completion_tokens;
+  const totalAllTime = usage.all_time_prompt_tokens + usage.all_time_completion_tokens;
+
+  const kindRows: { label: string; breakdown?: UsageSummary["by_kind"][string]; }[] = [
+    { label: "Chat", breakdown: usage.by_kind["chat"] },
+    { label: "Embedding", breakdown: usage.by_kind["embedding"] },
+  ];
+
+  const modelRows = Object.entries(usage.by_model).map(([model, b]) => ({ model, b }));
+
+  return (
+    <div className="space-y-5">
+      {/* Headline numbers */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="p-4 rounded-xl glass border border-line">
+          <p className="text-xs text-ink-faint mb-1">Tokens · last 30 days</p>
+          <p className="text-2xl font-bold text-ink">{totalPeriod.toLocaleString()}</p>
+        </div>
+        <div className="p-4 rounded-xl glass border border-line">
+          <p className="text-xs text-ink-faint mb-1">Tokens · all time</p>
+          <p className="text-2xl font-bold text-ink">{totalAllTime.toLocaleString()}</p>
+        </div>
+      </div>
+
+      {/* By kind */}
+      <div>
+        <p className="text-sm font-medium text-ink-soft mb-2">By type (last 30 days)</p>
+        <div className="space-y-2">
+          {kindRows.map(({ label, breakdown }) => (
+            <div
+              key={label}
+              className="flex items-center justify-between px-4 py-3 rounded-xl glass border border-line text-sm"
+            >
+              <span className="text-ink">{label}</span>
+              {breakdown ? (
+                <span className="text-ink-faint tabular-nums">
+                  {(breakdown.prompt_tokens + breakdown.completion_tokens).toLocaleString()} tokens · {breakdown.record_count} calls
+                </span>
+              ) : (
+                <span className="text-ink-faint">—</span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* By model */}
+      {modelRows.length > 0 && (
+        <div>
+          <p className="text-sm font-medium text-ink-soft mb-2">By model (last 30 days)</p>
+          <div className="space-y-2">
+            {modelRows.map(({ model, b }) => (
+              <div
+                key={model}
+                className="flex items-center justify-between px-4 py-3 rounded-xl glass border border-line text-sm"
+              >
+                <span className="text-ink font-mono text-xs truncate max-w-[50%]">{model}</span>
+                <span className="text-ink-faint tabular-nums">
+                  {(b.prompt_tokens + b.completion_tokens).toLocaleString()} tokens · {b.record_count} calls
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
