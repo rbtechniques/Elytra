@@ -185,6 +185,12 @@ def get_provider(provider: str | None = None, api_key: str | None = None, base_u
     """Factory returning a provider instance. If args not provided, uses global settings."""
     settings = get_settings()
 
+    # "none" (the default for new users) means "I haven't configured my own
+    # provider", so fall back to the app-level .env defaults rather than the
+    # offline stub. Only an explicit real provider name is used as-is.
+    if provider in (None, "", "none"):
+        provider = None
+
     provider = provider or settings.ai_provider
     api_key = api_key or settings.ai_api_key
     base_url = base_url or settings.ai_base_url

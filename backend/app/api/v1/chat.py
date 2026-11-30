@@ -23,6 +23,17 @@ from app.services.ai import chat_completion
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
+def _user_ai_settings(user: User) -> tuple[str | None, str | None, str | None, str | None]:
+    """Effective AI provider args for this user.
+
+    When the user hasn't configured a provider (or chose "none"), returns
+    Nones so the app-level .env defaults (AI_PROVIDER etc.) apply instead.
+    """
+    if user.ai_provider and user.ai_provider != "none":
+        return user.ai_provider, user.ai_api_key, user.ai_base_url, user.ai_model
+    return None, None, None, None
+
+
 SYSTEM_PROMPT = """You are ELYTRA, a personal AI assistant that answers questions
 using the user's own documents and saved context.
 
@@ -102,6 +113,11 @@ async def chat(
     )
     db.add(user_msg)
 
+    # Effective provider for this user: fall back to .env defaults when the
+    # user hasn't configured one (or chose "none"), so the app still works
+    # out of the box with a shared gateway key.
+    provider, api_key, base_url, model = _user_ai_settings(user)
+
     # If this is the first user message, auto-title the conversation.
     if conv.title == "New conversation":
         title_prompt = f"Create a 3-5 word title for this question: {req.message}"
@@ -109,9 +125,10 @@ async def chat(
             [{"role": "user", "content": title_prompt}],
             max_tokens=20,
             temperature=0.0,
-            provider=user.ai_provider,
-            api_key=user.ai_api_key,
-            base_url=user.ai_base_url,
+            provider=provider,
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
         )
         conv.title = title_resp.strip().strip('"')[:200]
 
@@ -124,9 +141,9 @@ async def chat(
         project_id=req.project_id,
         document_ids=req.document_ids,
         top_k=5,
-        embedding_provider=user.ai_provider,
-        embedding_api_key=user.ai_api_key,
-        embedding_base_url=user.ai_base_url,
+        embedding_provider=provider,
+        embedding_api_key=api_key,
+        embedding_base_url=base_url,
     )
 
     # Build the AI prompt.
@@ -145,12 +162,13 @@ async def chat(
     for m in recent_msgs:
         messages.append({"role": m.role, "content": m.content})
 
-    # Call the AI with user's provider settings.
+    # Call the AI with the effective provider settings.
     ai_content, usage = await chat_completion(
         messages,
-        provider=user.ai_provider,
-        api_key=user.ai_api_key,
-        base_url=user.ai_base_url,
+        provider=provider,
+        api_key=api_key,
+        base_url=base_url,
+        model=model,
     )
 
     # Extract citations from the response (looking for [1], [2] patterns).

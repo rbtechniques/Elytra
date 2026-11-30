@@ -225,13 +225,6 @@ async def search_chunks(
     """Vector similarity search over document chunks owned by the user.
     Falls back to simple text search if no embeddings are available.
     """
-    query_embedding = await get_embedding(
-        query,
-        provider=embedding_provider,
-        api_key=embedding_api_key,
-        base_url=embedding_base_url,
-    )
-
     # Build the base query for chunks the user can see.
     from sqlalchemy import select, and_
 
@@ -247,11 +240,22 @@ async def search_chunks(
     if not chunks:
         return []
 
+    # Embed the query only when there's something to search, and degrade to
+    # text-overlap scoring if the provider has no working embeddings endpoint.
+    query_embedding: list[float] | None = None
+    try:
+        query_embedding = await get_embedding(
+            query,
+            provider=embedding_provider,
+            api_key=embedding_api_key,
+            base_url=embedding_base_url,
+        )
+    except Exception:
+        query_embedding = None
+
     scored = []
     for chunk in chunks:
-        if chunk.embedding_json:
-            import json
-
+        if chunk.embedding_json and query_embedding:
             emb = json.loads(chunk.embedding_json)
             score = cosine_similarity(query_embedding, emb)
         else:
