@@ -48,6 +48,17 @@ Rules:
 """
 
 
+def _parse_citations(citations_json: str | None) -> list[Citation]:
+    """Decode the stored citations JSON into citation objects."""
+    if not citations_json:
+        return []
+    try:
+        raw = json.loads(citations_json)
+        return [Citation(**item) for item in raw]
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
 def _build_context(system_prompt: str, hits: list) -> str:
     """Format retrieved chunks into a numbered context block."""
     if not hits:
@@ -112,6 +123,7 @@ async def chat(
         content=req.message,
     )
     db.add(user_msg)
+    db.flush()  # ensure the new message is visible to the history query below
 
     # Effective provider for this user: fall back to .env defaults when the
     # user hasn't configured one (or chose "none"), so the app still works
@@ -236,12 +248,14 @@ async def chat(
             id=user_msg.id,
             role=user_msg.role,
             content=user_msg.content,
+            citations=[],
             created_at=user_msg.created_at,
         ),
         assistant_message=MessageResponse(
             id=asst_msg.id,
             role=asst_msg.role,
             content=asst_msg.content,
+            citations=citations,
             created_at=asst_msg.created_at,
         ),
         citations=citations,
@@ -327,6 +341,7 @@ def get_messages(
             id=m.id,
             role=m.role,
             content=m.content,
+            citations=_parse_citations(m.citations_json),
             created_at=m.created_at,
         )
         for m in msgs

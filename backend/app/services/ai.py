@@ -100,7 +100,12 @@ class OpenAIProvider(AIProvider):
                 "max_tokens": max_tokens,
             },
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            # Surface the provider's error body — a bare status code (e.g. a
+            # 400 from Google's OpenAI-compat endpoint) is useless without it.
+            raise RuntimeError(
+                f"AI chat request failed: {resp.status_code} {resp.text[:500]}"
+            )
         data = resp.json()
         content = data["choices"][0]["message"]["content"]
         usage = data.get("usage", {})
@@ -115,7 +120,10 @@ class OpenAIProvider(AIProvider):
             headers={"Authorization": f"Bearer {self.api_key}"},
             json={"model": model, "input": text},
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"AI embedding request failed: {resp.status_code} {resp.text[:500]}"
+            )
         data = resp.json()
         return data["data"][0]["embedding"]
 
