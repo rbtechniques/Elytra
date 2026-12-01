@@ -9,6 +9,7 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { MemoryPage } from "./pages/MemoryPage";
 import { ActivityPage } from "./pages/ActivityPage";
+import { SearchPage } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { Layout } from "./components/Layout";
 
@@ -41,6 +42,7 @@ function AppRoutes() {
         <Route path="/workspace" element={<WorkspacePage />} />
         <Route path="/workspace/:conversationId" element={<WorkspacePage />} />
         <Route path="/knowledge" element={<KnowledgePage />} />
+        <Route path="/search" element={<SearchPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/memory" element={<MemoryPage />} />
         <Route path="/activity" element={<ActivityPage />} />
